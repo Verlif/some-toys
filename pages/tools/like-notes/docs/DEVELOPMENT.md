@@ -86,6 +86,7 @@ i18n.js
 ui.js
 features/settings.js
 features/explorer.js
+features/smart-keys.js
 features/editor.js
 features/images.js
 app.js          # 必须最后，负责实例化全部模块
@@ -105,6 +106,7 @@ CSS 入口为 `css/style.css`，按 `tokens → components → layout → markdo
 | `App.Features.Explorer` | `js/features/explorer.js` | `{ create(ctx, mount) }` |
 | `App.Features.Editor` | `js/features/editor.js` | `{ create(ctx, mounts) }` |
 | `App.Features.Images` | `js/features/images.js` | `{ create(ctx) }` |
+| `App.Features.SmartKeys` | `js/features/smart-keys.js` | `{ enter, typePair, backspacePair, shouldIndent, indent, outdent, lineInfo, fenceLine, tableInfo, indentUnit }`（纯函数，无 `create`） |
 | `DocsStore` | `js/docs-store.js` | 构造函数，`DocsStore.parse/serialize` 静态方法 |
 | `GitHubDocs` | `js/github-docs.js` | 构造函数，`GitHubDocs.encode/decode` 静态方法 |
 | `Markdown` | `js/markdown.js` | `{ render, escapeHtml, safeUrl, inline }` |

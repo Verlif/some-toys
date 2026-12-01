@@ -551,7 +551,8 @@
         section('settings.editor.section.behavior', [
           UI.field(t('settings.editor.defaultMode'), mode, 'settings.editor.defaultMode'),
           UI.field(t('settings.editor.tabSize'), tabSize, 'settings.editor.tabSize'),
-          toggle('autoCloseBrackets', 'settings.editor.autoCloseBrackets', false),
+          toggle('smartList', 'settings.editor.smartList', true),
+          toggle('autoCloseBrackets', 'settings.editor.autoCloseBrackets', true),
           toggle('wordWrap', 'settings.editor.wordWrap', true)
         ]),
         section('settings.editor.section.view', [

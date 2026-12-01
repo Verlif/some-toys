@@ -13,11 +13,13 @@ flowchart TB
     APP --> SET[features/settings.js]
     APP --> EXP[features/explorer.js]
     APP --> EDT[features/editor.js]
+    APP --> SK[features/smart-keys.js]
     APP --> IMG[features/images.js]
     SET --> UI
     EXP --> UI
     EDT --> UI
     EDT --> MD
+    EDT --> SK
     IMG --> API
     IMG --> IDB[(IndexedDB)]
     STORE --> IDB
@@ -49,6 +51,7 @@ flowchart TB
 | 文件树 | `js/features/explorer.js` | 文件夹/标签/搜索树、右键菜单、拖放移动 | 文档内容编辑 |
 | 编辑器 | `js/features/editor.js` | 标题/标签输入、工具栏、源码/预览分栏、大纲、冲突条 | 文件 CRUD |
 | 图片 | `js/features/images.js` | 粘贴/拖放/选择图片，上传或内联 dataURL | Markdown 渲染 |
+| 智能键 | `js/features/smart-keys.js` | 纯函数：列表/引用/任务续写、行缩进、括号配对、表格与围栏续行 | DOM 与业务状态 |
 
 `js/config-sync.js` 是原始单文件配置同步 demo 的遗留代码。当前知识库**不使用**它的同步能力，只在 `js/idb.js:migrateLegacy()` 中读取一次 `config-sync:github-binding`，用于把旧用户的绑定迁移到 IndexedDB `kv:binding`。
 

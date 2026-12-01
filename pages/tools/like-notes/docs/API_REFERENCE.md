@@ -227,7 +227,7 @@ App.UI.prompt(message, value?, opts?) // Promise<string|null>
 
 ## 6. Features 模块
 
-四个模块都通过 `App.Features.<Name>.create(...)` 构造，依赖 `ctx`（见 [ARCHITECTURE.md](ARCHITECTURE.md)）。
+功能模块通过 `App.Features.<Name>.create(...)` 构造，依赖 `ctx`（见 [ARCHITECTURE.md](ARCHITECTURE.md)）；`SmartKeys` 例外，是无状态的纯函数集合。
 
 ### 6.1 Settings
 
@@ -265,6 +265,23 @@ App.Features.Editor.create(ctx, { editor, outline })
 App.Features.Images.create(ctx)
 // -> { uploadFile(file), pickFile(), handlePaste(event), handleDrop(event) }
 ```
+
+### 6.5 SmartKeys
+
+文件：`js/features/smart-keys.js`，不依赖 DOM，`editor.js` 只负责键盘事件接线。
+
+```js
+App.Features.SmartKeys.enter(text, start, end, { tabSize, expandPairs })
+App.Features.SmartKeys.typePair(text, start, end, ch)
+App.Features.SmartKeys.backspacePair(text, start, end)
+App.Features.SmartKeys.shouldIndent(text, start, end)
+App.Features.SmartKeys.indent(text, start, end, { tabSize })
+App.Features.SmartKeys.outdent(text, start, end, { tabSize })
+App.Features.SmartKeys.lineInfo(line)      // 列表/任务/有序/引用行结构
+App.Features.SmartKeys.tableInfo(line)     // 表格列数与是否分隔行
+```
+
+所有编辑方法返回统一的编辑描述 `{ from, to, insert, selStart, selEnd }`（把 `text.slice(from, to)` 替换为 `insert`，再把选区设为 `selStart..selEnd`），返回 `null` 表示交回浏览器默认行为。回车支持列表/任务/有序/引用续写、空项退出、表格续行、代码围栏补齐；`indent`/`outdent` 按行整体缩进；配对方法支持自动补全、跳过闭合符、成对退格与选区包裹。
 
 ## 7. ConfigSync（遗留）
 

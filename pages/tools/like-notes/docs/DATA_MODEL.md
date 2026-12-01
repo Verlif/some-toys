@@ -250,7 +250,7 @@ TTL 常量：
 
 ## 11. 设置对象
 
-IndexedDB `kv` 仓库中 `settings` 的默认值（`js/app.js:16-20`）：
+IndexedDB `kv` 仓库中 `settings` 的默认值（`js/app.js:18-28`）：
 
 ```js
 {
@@ -262,12 +262,17 @@ IndexedDB `kv` 仓库中 `settings` 的默认值（`js/app.js:16-20`）：
   defaultMode: 'split',
   showToolbar: true,
   showOutline: true,
+  autoCloseBrackets: true,
+  smartList: true,
   maxFetch: 40,
   maxRetries: 2
 }
 ```
 
 - `defaultMode`：`source` / `split` / `preview`，对应编辑器右上角三种视图。
+- `autoCloseBrackets`：括号/引号自动配对，默认开启。
+- `smartList`：Markdown 智能键（列表/引用/任务续写、空项退出、表格续行、代码围栏补齐），默认开启；关掉后退回普通换行。
+- `smartKeysVersion`：内部兼容标记，旧版本升级后据此把 `autoCloseBrackets` 迁移为开启一次，之后尊重用户选择。
 - `maxFetch`：单次拉取最多下载多少篇变化文档。
 - `maxRetries`：网络错误/限流重试次数，范围 0–5，会传入 `GitHubDocs`。
 

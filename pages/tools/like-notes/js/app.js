@@ -20,9 +20,11 @@
     autoSave: true, autoSync: false, autoSyncDelay: 10,
     defaultMode: 'split', showToolbar: true, showOutline: true,
     lineNumbers: true, wordWrap: true, spellCheck: false,
-    previewSyncScroll: true, autoCloseBrackets: false, fontFamily: 'mono',
+    previewSyncScroll: true, autoCloseBrackets: true, smartList: true, fontFamily: 'mono',
     sidebarWidth: 272, outlineWidth: 236,
-    maxFetch: 40, maxRetries: 2, requestTimeout: 30, syncTimeout: 120
+    maxFetch: 40, maxRetries: 2, requestTimeout: 30, syncTimeout: 120,
+    // 内部兼容标记：旧版本默认关闭括号补全，升级后首次加载时迁移一次
+    smartKeysVersion: 1
   };
 
   var state = {
@@ -64,6 +66,11 @@
       ]);
     }).then(function (values) {
       var settings = values[0], binding = values[1];
+      // 旧版本 autoCloseBrackets 默认关闭：升级到智能键版本时迁移为开启一次，之后尊重用户选择
+      if (settings && typeof settings === 'object' && settings.smartKeysVersion !== 1 &&
+          settings.autoCloseBrackets === false) {
+        settings = Object.assign({}, settings, { autoCloseBrackets: true, smartKeysVersion: 1 });
+      }
       state.settings = Object.assign({}, defaultSettings, settings && typeof settings === 'object' ? settings : {});
       state.binding = binding && typeof binding === 'object' ? Object.assign({
         token: '', owner: '', repo: '', branch: 'main', rootDir: 'docs', remember: true

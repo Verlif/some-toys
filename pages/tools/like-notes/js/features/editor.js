@@ -8,6 +8,9 @@
 
   function create(ctx, mounts) {
     var active = null;
+    var SmartKeys = Features.SmartKeys || null;
+    // 程序化替换文本期间抑制 input 重复处理（execCommand 会触发 input）
+    var applyingEdit = false;
     var mobileQuery = window.matchMedia ? window.matchMedia('(max-width: 820px)') : null;
     var mode = ctx.settings.defaultMode || 'split';
     // 窄屏只能用源码或预览；分栏偏好保留在设置里，回到宽屏再恢复
@@ -129,22 +132,42 @@
     var lineNumbers = el('div', { class: 'line-numbers' });
     var textarea = el('textarea', {
       spellcheck: false, placeholder: ctx.t('editor.placeholder'),
-      onInput: function () { ctx.onEditorInput(); updateLineNumbers(); renderPreview(); },
+      onInput: function () { if (applyingEdit) return; ctx.onEditorInput(); updateLineNumbers(); renderPreview(); },
       onKeydown: function (e) {
+        // 输入法组合输入期间不拦截按键，避免打断中文候选词
+        if (e.isComposing || e.keyCode === 229) return;
+        var smart = ctx.settings.smartList !== false && SmartKeys;
+        var pairOn = ctx.settings.autoCloseBrackets !== false && SmartKeys;
+        var start = textarea.selectionStart;
+        var end = textarea.selectionEnd;
+        if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && smart) {
+          var enterEdit = SmartKeys.enter(textarea.value, start, end, {
+            tabSize: ctx.settings.tabSize, expandPairs: pairOn
+          });
+          if (enterEdit) { e.preventDefault(); applySmartEdit(enterEdit); return; }
+        }
         if (e.key === 'Tab') {
           e.preventDefault();
+          if (smart && SmartKeys.shouldIndent(textarea.value, start, end)) {
+            var indentEdit = e.shiftKey
+              ? SmartKeys.outdent(textarea.value, start, end, { tabSize: ctx.settings.tabSize })
+              : SmartKeys.indent(textarea.value, start, end, { tabSize: ctx.settings.tabSize });
+            if (indentEdit) applySmartEdit(indentEdit);
+            return;
+          }
+          if (e.shiftKey) { removeLeadingIndent(start); return; }
           insertText(' '.repeat(ctx.settings.tabSize || 2));
+          afterSmartEdit();
           return;
         }
-        if (ctx.settings.autoCloseBrackets) {
-          var pairs = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`' };
-          if (Object.prototype.hasOwnProperty.call(pairs, e.key)) {
-            e.preventDefault();
-            var start = textarea.selectionStart;
-            var end = textarea.selectionEnd;
-            var selected = textarea.value.slice(start, end);
-            insertText(e.key + selected + pairs[e.key], e.key.length, e.key.length + selected.length);
+        if (pairOn) {
+          var pairEdit = null;
+          if (e.key === 'Backspace' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+            pairEdit = SmartKeys.backspacePair(textarea.value, start, end);
+          } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+            pairEdit = SmartKeys.typePair(textarea.value, start, end, e.key, {});
           }
+          if (pairEdit) { e.preventDefault(); applySmartEdit(pairEdit); return; }
         }
       },
       onPaste: function (e) { if (ctx.images) ctx.images.handlePaste(e); },
@@ -353,6 +376,55 @@
       if (endOffset !== undefined) textarea.selectionEnd = start + endOffset;
       updateLineNumbers();
       textarea.focus();
+    }
+
+    // 智能编辑后统一刷新：行号、预览、脏标记
+    function afterSmartEdit() {
+      updateLineNumbers();
+      renderPreview();
+      ctx.onEditorInput();
+    }
+
+    // 应用 SmartKeys 返回的编辑描述；优先 execCommand 以保留撤销栈
+    function applySmartEdit(edit) {
+      if (!edit) return;
+      var from = edit.from;
+      var to = edit.to;
+      var insert = edit.insert || '';
+      if (from === to && !insert) {
+        textarea.setSelectionRange(edit.selStart, edit.selEnd);
+        return;
+      }
+      var applied = false;
+      textarea.focus();
+      textarea.setSelectionRange(from, to);
+      if (document.execCommand) {
+        try {
+          applyingEdit = true;
+          applied = insert
+            ? document.execCommand('insertText', false, insert)
+            : document.execCommand('delete');
+        } catch (err) {
+          applied = false;
+        }
+        applyingEdit = false;
+      }
+      if (!applied) textarea.setRangeText(insert, from, to, 'end');
+      textarea.setSelectionRange(edit.selStart, edit.selEnd);
+      afterSmartEdit();
+    }
+
+    // 普通行 Shift+Tab：删除光标前最多一个 tabSize 的行首缩进
+    function removeLeadingIndent(pos) {
+      var value = textarea.value;
+      var lineStart = value.lastIndexOf('\n', pos - 1) + 1;
+      var spaces = /[ \t]+$/.exec(value.slice(lineStart, pos));
+      if (!spaces) return;
+      var remove = Math.min(spaces[0].length, ctx.settings.tabSize || 2);
+      applySmartEdit({
+        from: pos - remove, to: pos, insert: '',
+        selStart: pos - remove, selEnd: pos - remove
+      });
     }
 
     function wrap(before, after, placeholder) {

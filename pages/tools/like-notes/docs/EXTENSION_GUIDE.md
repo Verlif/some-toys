@@ -107,6 +107,7 @@
 - 新增工具按钮：在 `buildToolbar()` 中加 `UI.iconButton({ icon: 'xxx', ... })`，点击调用 `insertText` / `wrap` / `prefixLine`。
 - 新增图标：在 `js/ui.js` 的 `ICONS` 中加 SVG path，再在按钮/菜单里用图标名引用。
 - 布局改动优先改 `css/layout.css`；颜色/间距优先用 `css/tokens.css` 的变量。
+- 键盘增强（回车续写、Tab 缩进、成对符号）在 `js/features/smart-keys.js`：这里只写纯文本变换并返回 `{ from, to, insert, selStart, selEnd }`，**不要碰 DOM**；`editor.js` 的 `applySmartEdit` 负责落到 textarea（优先 `execCommand` 以保留撤销栈）。改行为先改纯函数，再用 Node 断言验证（`window = {}` 后 `new Function('window', code)` 即可加载）。
 
 ## 9. 修改同步/冲突逻辑
 
