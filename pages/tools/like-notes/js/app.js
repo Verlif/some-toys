@@ -941,6 +941,8 @@
     editor.updateDirty();
     renderTabs();
     refreshExplorer();
+    // 移动端：从文件/大纲页打开文档后直接进入编辑页，省去手动切 tab
+    if (isMobileLayout()) setMobilePage('editor');
   }
 
   function writePinned(paths) {

@@ -284,8 +284,19 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   .mobile-segment .icon { width: 16px; height: 16px; }
 
   /* 窄屏编辑器只保留源码/预览：分栏按钮隐藏，面板上下排列且一次只显示一个 */
-  .doc-tags-wrap { flex-wrap: wrap; }
-  .tag-chips { flex-wrap: wrap; overflow-x: visible; }
+  /* 标签超出宽度时横向滑动，不换行也不显示滚动条 */
+  .doc-tags-wrap { flex-wrap: nowrap; min-width: 0; }
+  .tag-chips {
+    flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none; -ms-overflow-style: none; -webkit-overflow-scrolling: touch;
+  }
+  .tag-chips::-webkit-scrollbar { display: none; }
+  /* 芯片本身不压缩、不竖排，宽度不够时只让步给横向滚动 */
+  .tag-chips .tag-chip { flex: none; }
+  .tag-chips .tag-chip > span { white-space: nowrap; }
+  .doc-tags-input { flex: 0 0 auto; width: 108px; min-width: 0; max-width: 108px; }
+  /* 面板标题行只是说明文字，让出高度给编辑区 */
+  .pane-header { display: none; }
   .editor-view-switch .seg[data-value="split"] { display: none; }
   .panes { flex-direction: column; }
   .pane + .pane { border-left: none; border-top: 1px solid var(--border); }
@@ -323,10 +334,18 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   .statusbar { gap: 10px; padding: 0 10px; }
   #statusUpdated, #rateStatus { display: none; }
   .doc-tab { min-width: 104px; padding: 0 10px; }
-  .doc-tags-input { min-width: 0; flex: 0 1 140px; }
-  .editor-head-row { flex-wrap: wrap; }
-  .doc-title-block { flex: 1 1 100%; }
-  .editor-view-switch { flex: none; margin-left: auto; }
+  /* 头部压缩成两行：标题独占一行；第二行为标签区（可横滑）+ 源码/预览切换 */
+  .editor-head-row { flex-wrap: wrap; justify-content: flex-start; gap: 4px 8px; }
+  .doc-title-block { display: contents; }
+  .doc-title-input { order: 1; flex: 1 1 100%; font-size: 16px; line-height: 1.3; padding: 0 0 2px; }
+  .doc-subrow { order: 2; flex: 1 1 0%; min-width: 0; flex-wrap: nowrap; gap: 6px; overflow: hidden; }
+  .doc-tags-wrap { flex: 1 1 0%; min-width: 0; max-width: none; }
+  .doc-tags-input { flex: 0 0 auto; width: 96px; max-width: 96px; font-size: 11px; padding: 2px 9px; }
+  .tag-chip { font-size: 10px; padding: 1px 3px 1px 8px; }
+  .editor-view-switch { order: 3; margin-left: 0; }
+  .doc-header { padding: 8px 12px; }
+  .tabbar { min-height: 36px; }
+  .editor-toolbar { padding: 4px 10px; }
 }
 
 @media (max-width: 400px) {
@@ -342,10 +361,10 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   .log-toggle { padding: 2px 5px; font-size: 10px; }
   .mobile-segment { gap: 4px; padding: 6px 8px; }
   .mobile-segment button { min-height: 36px; padding: 0 8px; font-size: 12px; }
-  .editor-view-switch .seg { padding: 5px 8px; font-size: 11px; }
-  .doc-header { padding: 10px 12px; }
-  .doc-title-input { font-size: 17px; }
-  .doc-tags-wrap { flex-wrap: wrap; width: 100%; }
+  .editor-view-switch .seg { padding: 4px 6px; font-size: 10.5px; }
+  .doc-header { padding: 6px 10px; }
+  .doc-title-input { font-size: 15px; }
+  .doc-tags-input { width: 84px; max-width: 84px; }
 }
 
 /* ---------- 交互动效：布局尺寸不变，只过渡颜色/阴影/透明度/位移 ---------- */
