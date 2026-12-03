@@ -214,23 +214,83 @@
     retries = Math.max(0, Math.min(5, Math.round(retries)));
     return new GitHubDocs({
       token: b.token, owner: b.owner, repo: b.repo,
-      branch: b.branch || 'main', rootDir: b.rootDir || 'docs',
+      branch: b.branch || 'main', rootDir: b.rootDir == null ? 'docs' : b.rootDir,
       maxRetries: retries,
       requestTimeout: state.settings.requestTimeout,
       onLog: function (msg) { log(msg); }
     });
   }
 
+  function bindingSignature(b) {
+    b = b || {};
+    return [b.owner || '', b.repo || '', b.branch || 'main',
+      b.rootDir == null ? 'docs' : String(b.rootDir)].join('|');
+  }
+
+  /**
+   * 绑定变更保护：目标仓库/分支/目录与当前不同、且本地已有文档或待同步内容时，
+   * 让用户先决定旧仓库残留数据怎么处理，避免旧文档被静默推到新仓库。
+   * 返回 Promise<boolean>：false 表示用户取消了本次绑定。
+   */
+  function prepareBinding(binding) {
+    var next = Object.assign({}, binding);
+    if (bindingSignature(next) === bindingSignature(state.binding)) return Promise.resolve(true);
+    if (!store) return Promise.resolve(true);
+    var docCount = store.list().length;
+    var pendingCount = store.pendingList().length + state.pendingAssets.length + state.pendingAssetDeletes.length;
+    if (!docCount && !pendingCount) return Promise.resolve(true);
+    var target = [next.owner, next.repo].filter(Boolean).join('/');
+    return new Promise(function (resolve) {
+      var decided = false;
+      var dialog = UI.modal({
+        title: t('binding.switchTitle'),
+        content: [
+          el('div', { class: 'modal-note', text: t('binding.switchIntro', {
+            target: target, branch: next.branch || 'main', docs: docCount, pending: pendingCount
+          }) })
+        ],
+        actions: [
+          UI.button({ label: t('common.cancel'), onClick: function () { dialog.close(); } }),
+          UI.button({ label: t('binding.keepLocal'), onClick: function () {
+            decided = true;
+            store.resetForBinding(true);
+            resolve(true);
+            dialog.close();
+          } }),
+          UI.button({ label: t('binding.clearLocal'), variant: 'primary', onClick: function () {
+            decided = true;
+            store.resetForBinding(false);
+            resolve(true);
+            dialog.close();
+          } })
+        ],
+        onClose: function () { if (!decided) resolve(false); }
+      });
+    });
+  }
+
   function setBinding(binding) {
+    var changed = bindingSignature(binding) !== bindingSignature(state.binding);
     state.binding = Object.assign({}, binding);
     state.binding.token = String(state.binding.token || '').trim();
     var persisted = Object.assign({}, state.binding);
     if (!persisted.remember) persisted.token = '';
     writeJSON(KEY_BINDING, persisted);
     client = createClient();
+    // 设置面板持有 ctx 对象并长期读取 ctx.binding，这里必须同步指向新对象
+    if (ctx) ctx.binding = state.binding;
+    if (changed) {
+      state.lastSync = null;
+      writeJSON(KEY_LAST_SYNC, null);
+    }
     updateHeader();
     refreshExplorer();
     scheduleAutoSync();
+    // 换了仓库/分支/目录后先拉一次（保留本地文档时也允许顺带上传），
+    // 避免旧版本“什么都没拉就提示同步完成”
+    if (changed && client && !state.offline) {
+      setTimeout(function () { pullFromRemote({ force: true, push: true }); }, 0);
+    }
   }
 
   function refreshClient() { client = createClient(); updateHeader(); }
@@ -1248,9 +1308,14 @@
   function pullFromRemote(options) {
     options = options || {};
     // 空仓库自动初始化后的重试需要复用同一次同步会话，不能被 busy guard 拦住
-    if (state.syncing && !options._emptyRepoRetried) return Promise.resolve({ aborted: true, reason: 'busy' });
+    if (state.syncing && !options._emptyRepoRetried) {
+      // 重试/重复点击时给出明确反馈，不再静默返回
+      if (!options.silent) toast(t('log.syncBusy'), 'warn');
+      return Promise.resolve({ aborted: true, reason: 'busy' });
+    }
     if (state.offline) {
       log(t('log.offlineSkip'));
+      if (!options.silent) toast(t('log.offlineSkip'), 'warn');
       return Promise.resolve({ aborted: true, reason: 'offline' });
     }
     if (!client || !state.binding.owner || !state.binding.repo) {
@@ -1261,6 +1326,9 @@
       }
       return Promise.resolve({ aborted: true, reason: 'unbound' });
     }
+
+    // 先把编辑器里尚未落盘的改动并入 store，否则 applyRemote 会把它当成“无本地改动”直接覆盖
+    if (editor && state.activePath && isDirty(state.activePath)) saveActive();
 
     state.syncing = true;
     updateHeader();
@@ -1288,10 +1356,18 @@
       var remoteMap = {};
       files.forEach(function (f) { remoteMap[f.path] = f.sha; });
       (treeResult.folders || []).forEach(function (f) { addFolder(f, true); });
+      var repoMdCount = treeResult.repoMdCount || 0;
       if (treeResult.fromCache) log(t('log.treeCache'));
       if (treeResult.truncated) {
         log(t('log.treeTruncated'));
         toast(t('log.treeTruncated'), 'warn');
+      }
+      // 目录配置和仓库实际内容对不上时明确提示，避免“0 篇可拉 → 直接同步成功”的假象
+      if (!files.length && repoMdCount > 0) {
+        var dirLabel = state.binding.rootDir ? state.binding.rootDir : t('sync.repoRoot');
+        var dirMessage = t('log.rootDirEmpty', { dir: dirLabel, count: repoMdCount });
+        log(dirMessage);
+        toast(dirMessage, 'warn');
       }
 
       var pendingPaths = Object.keys(store.pending);
@@ -1299,15 +1375,35 @@
         var doc = store.get(f.path) || store.docs[f.path];
         return !doc || doc.sha !== f.sha;
       });
+      if (files.length && !changed.length) log(t('log.remoteUnchanged', { count: files.length }));
       // 有待同步改动的文件优先拉取，确保冲突不会被 maxFetch 截断漏掉
       var priority = changed.filter(function (f) { return pendingPaths.indexOf(f.path) >= 0; });
       var others = changed.filter(function (f) { return pendingPaths.indexOf(f.path) < 0; })
         .slice(0, Math.max(0, (state.settings.maxFetch || 40) - priority.length));
       var toFetch = priority.concat(others);
       if (toFetch.length) log(t('log.fetchCount', { count: toFetch.length }));
+      if (changed.length > toFetch.length) {
+        var restMessage = t('log.fetchTruncated', { count: changed.length - toFetch.length, total: changed.length });
+        log(restMessage);
+        toast(restMessage, 'warn');
+      }
+
+      var applied = 0;
+      var removed = 0;
+
+      function fetchOne(f) {
+        return client.getFile(f.path, { force: !!options.force }).then(function (remote) {
+          // 内容缓存可能返回旧版本：与清单 sha 不一致时强制重取一次
+          if (remote && f.sha && remote.sha !== f.sha) {
+            client.invalidateDoc(f.path);
+            return client.getFile(f.path, { force: true });
+          }
+          return remote;
+        });
+      }
 
       return Promise.all(toFetch.map(function (f) {
-        return client.getFile(f.path).then(function (remote) {
+        return fetchOne(f).then(function (remote) {
           if (!remote) return null;
           var parsed = DocsStore.parse(remote.content);
           return { path: f.path, meta: remoteRecord(f, remote, parsed) };
@@ -1347,28 +1443,49 @@
         }
 
         fetched.forEach(function (item) {
-          if (item) store.applyRemote(item.path, item.meta);
+          if (item) {
+            store.applyRemote(item.path, item.meta);
+            applied++;
+          }
         });
         if (!treeResult.truncated) {
           store.list().forEach(function (doc) {
             if (doc.sha && !remoteMap[doc.path] && !store.pending[doc.path]) {
               var result = store.applyRemoteDeletion(doc.path);
               if (result === 'conflict') log(t('log.conflictRemoteDeleted', { path: doc.path }));
+              else removed++;
             }
           });
         }
         if (options.push !== false) {
-          return pushPending().then(function () { return { aborted: false }; });
+          return pushPending().then(function (stats) {
+            return {
+              aborted: false,
+              summary: { listed: files.length, fetched: applied, deleted: removed,
+                pushed: (stats && stats.pushed) || 0 }
+            };
+          });
         }
-        return { aborted: false };
+        return {
+          aborted: false,
+          summary: { listed: files.length, fetched: applied, deleted: removed, pushed: 0 }
+        };
       });
     }).then(function (result) {
       if (!result || !result.aborted) {
         state.lastSync = Date.now();
         writeJSON(KEY_LAST_SYNC, state.lastSync);
+        var summary = (result && result.summary) || null;
+        if (summary) {
+          log(t('log.syncSummary', {
+            listed: summary.listed, fetched: summary.fetched,
+            deleted: summary.deleted, pushed: summary.pushed
+          }));
+        }
         if (options.push !== false) {
           log(t('log.syncDone'));
-          toast(t('toast.synced'), 'ok');
+          if (summary) toast(t('toast.syncedDetail', { pull: summary.fetched, push: summary.pushed }), 'ok');
+          else toast(t('toast.synced'), 'ok');
         } else {
           log(t('log.pullDone'));
         }
@@ -1403,7 +1520,8 @@
   }
 
   function syncNow(force) {
-    return pullFromRemote({ force: !!force, push: true });
+    // 手动同步默认强制刷新远端清单与内容缓存；自动同步显式传 false 复用短 TTL 缓存
+    return pullFromRemote({ force: force === undefined ? true : !!force, push: true });
   }
 
   function pushPendingAssets() {
@@ -1443,8 +1561,12 @@
 
   function pushPending() {
     var items = store.pendingList();
-    if (!items.length && !state.pendingAssets.length && !state.pendingAssetDeletes.length) { log(t('log.noPending')); return Promise.resolve(); }
+    if (!items.length && !state.pendingAssets.length && !state.pendingAssetDeletes.length) {
+      log(t('log.noPending'));
+      return Promise.resolve({ pushed: 0 });
+    }
     if (items.length) log(t('log.pushStart', { count: items.length }));
+    var pushed = 0;
     var chain = Promise.resolve();
     items.forEach(function (item) {
       chain = chain.then(function () {
@@ -1453,11 +1575,13 @@
         if (item.op === 'delete') {
           return client.deleteFile(item.path, 'docs: delete ' + item.path, doc.sha).then(function (res) {
             store.markSynced(item.path, null, null);
+            pushed++;
             log(t('log.pushed', { path: item.path }));
           });
         }
         return client.putFile(item.path, content, 'docs: update ' + item.path, doc.sha).then(function (res) {
           store.markSynced(item.path, res.sha, null);
+          pushed++;
           log(t('log.pushed', { path: item.path }));
         }).catch(function (err) {
           if (err.code === 'CONFLICT') {
@@ -1478,7 +1602,9 @@
         });
       });
     });
-    return chain.then(function () { return pushPendingAssets(); });
+    return chain.then(function () { return pushPendingAssets(); }).then(function () {
+      return { pushed: pushed };
+    });
   }
 
   // ---------- 历史版本 ----------
@@ -1755,7 +1881,7 @@
       updateHeader();
       toast(state.offline ? t('toast.offline') : t('toast.online'), state.offline ? 'warn' : 'ok');
     } }, [UI.icon(state.offline ? 'cloudOff' : 'cloud'), el('span', { text: state.offline ? t('header.offline') : t('header.online') })]);
-    dom.syncBtn = el('button', { class: 'btn btn-primary btn-sm', onClick: function () { syncNow(false); } }, [
+    dom.syncBtn = el('button', { class: 'btn btn-primary btn-sm', onClick: function () { syncNow(true); } }, [
       UI.icon('sync'), el('span', { id: 'syncLabel', text: t('header.sync') })
     ]);
     dom.syncLabel = dom.syncBtn.querySelector('span:last-child');
@@ -1952,7 +2078,7 @@
       settings: state.settings, setSetting: setSetting, applySettings: applySettings,
       locale: function () { return I18n.locale(); }, locales: function () { return I18n.locales(); },
       setLocale: setLocale,
-      binding: state.binding, setBinding: setBinding, refreshClient: refreshClient,
+      binding: state.binding, setBinding: setBinding, prepareBinding: prepareBinding, refreshClient: refreshClient,
       listRepos: listRepos, listBranches: listBranches,
       getAssetDataUrl: getAssetDataUrl, saveAsset: saveAsset, storage: storage,
       uploadFiles: uploadFiles, downloadDoc: downloadDoc,
@@ -2017,7 +2143,7 @@
       updateStatus();
       log(t('log.init', { count: docs.length }));
       // 打开页面先拉取一次：只拉取不上传；发现冲突立即停止并交用户决定
-      setTimeout(function () { pullFromRemote({ push: false, silent: true }); }, 0);
+      setTimeout(function () { pullFromRemote({ push: false, silent: true, force: true }); }, 0);
     }).catch(function (err) {
       if (global.console) console.error('[docs-kb] store ready failed:', err);
     });

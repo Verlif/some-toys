@@ -162,7 +162,8 @@
       owner: String(binding.owner || '').trim(),
       repo: String(binding.repo || '').trim(),
       branch: String(binding.branch || 'main').trim(),
-      rootDir: String(binding.rootDir || 'docs').trim() || 'docs'
+      // 空字符串表示仓库根目录，只有未提供时才默认 docs
+      rootDir: binding.rootDir == null ? 'docs' : String(binding.rootDir).trim()
     };
   }
 

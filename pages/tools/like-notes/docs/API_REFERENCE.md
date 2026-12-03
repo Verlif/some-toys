@@ -235,7 +235,7 @@ App.UI.prompt(message, value?, opts?) // Promise<string|null>
 App.Features.Settings.create(ctx) // -> { open() }
 ```
 
-四个标签：`general` / `github` / `editor` / `about`。GitHub 标签负责 PAT 输入、仓库/分支加载、`UI.busy` 蒙层与绑定，并提供「二维码同步」区：把 `{token, owner, repo, branch, rootDir}` 加密成二维码，或调用摄像头/相册识别二维码导入绑定。
+四个标签：`general` / `github` / `editor` / `about`。GitHub 标签负责 PAT 输入、仓库/分支加载、`UI.busy` 蒙层与绑定，并提供「二维码同步」区：把 `{token, owner, repo, branch, rootDir}` 加密成二维码，或调用摄像头/相册识别二维码导入绑定。二维码按**已生效绑定**生成；处于「更换」编辑态时禁用并提示先绑定。导入后会先走 `ctx.prepareBinding()` 确认本地数据处理方式，再自动拉取一次。
 
 ### 6.2 Explorer
 
@@ -285,7 +285,7 @@ App.Features.SmartKeys.tableInfo(line)     // 表格列数与是否分隔行
 
 ### 6.6 QrSync
 
-文件：`js/features/qr-sync.js`，不依赖 DOM，`settings.js` 只负责面板与弹窗。二维码内容为 `LQ1.` + base64url(nonce + 密文)，明文是 `LN1` + JSON `{ token, owner, repo, branch, rootDir }`；加密为 SHA-256 计数器模式异或（KEY 内置常量），属于**混淆级**保护，扫码方仍需本应用才能解码。
+文件：`js/features/qr-sync.js`，不依赖 DOM，`settings.js` 只负责面板与弹窗。二维码内容为 `LQ1.` + base64url(nonce + 密文)，明文是 `LN1` + JSON `{ token, owner, repo, branch, rootDir }`；加密为 SHA-256 计数器模式异或（KEY 内置常量），属于**混淆级**保护，扫码方仍需本应用才能解码。`branch` 缺失默认 `main`，`rootDir` 缺失默认 `docs`；`rootDir` 为空串时原样保留，表示仓库根目录。
 
 ```js
 App.Features.QrSync.PREFIX                          // 'LQ1.'

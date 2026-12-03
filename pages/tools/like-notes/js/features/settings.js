@@ -47,9 +47,15 @@
     var selectedRepo = '';
     // 已绑定时字段锁定并显示“更换”；点“更换”后进入编辑态恢复“绑定”
     var editingBinding = false;
+    // 二维码区刷新入口：面板只构建一次，每次打开设置时手动刷新，保证显示已生效绑定
+    var refreshQrRef = null;
+    // 编辑表单时 token 会临时写到 ctx.binding（供仓库列表接口使用）；
+    // 关闭面板时若没真正绑定，恢复到上次生效的 token，避免内存态与持久化配置脱节
+    var tokenSnapshot = '';
 
     function open() {
       currentTab = 'general';
+      tokenSnapshot = ctx.binding.token || '';
       // 底部固定操作栏：左侧说明更改即时生效，右侧取消 / 完成
       var saveState = el('span', { class: 'settings-footer-state', text: t('settings.footer.saved') });
       saveState.setAttribute('data-i18n', 'settings.footer.saved');
@@ -64,11 +70,16 @@
         class: 'modal-settings',
         maskClass: 'modal-mask-settings',
         content: [buildTabs(), el('div', { class: 'tab-body', id: 'settings-panels' })],
-        actions: [saveState, footerActions]
+        actions: [saveState, footerActions],
+        onClose: function () {
+          // 编辑中改过 token 但没点“绑定”：恢复已生效的 token；显式绑定成功时 tokenSnapshot 会被更新
+          if (ctx.binding.token !== tokenSnapshot) ctx.binding.token = tokenSnapshot;
+        }
       });
       var host = dialog.body.querySelectorAll('.tab-body')[0];
       Object.keys(panels).forEach(function (key) { host.appendChild(panels[key]); });
       showTab('general');
+      if (refreshQrRef) refreshQrRef();
     }
 
     function buildTabs() {
@@ -207,7 +218,7 @@
         }
       });
       refs.remember = el('input', { type: 'checkbox', checked: ctx.binding.remember !== false });
-      refs.rootDir = UI.input({ value: ctx.binding.rootDir || 'docs' });
+      refs.rootDir = UI.input({ value: ctx.binding.rootDir == null ? 'docs' : ctx.binding.rootDir });
       refs.repoSearch = UI.input({
         placeholder: t('settings.github.repoPlaceholder'),
         onInput: function () {
@@ -266,14 +277,21 @@
             ctx.toast(t('log.notBound'), 'warn');
             return;
           }
-          ctx.setBinding(binding);
-          selectedOwner = binding.owner;
-          selectedRepo = binding.repo;
-          ctx.log(t('log.bound', { repo: binding.owner + '/' + binding.repo, branch: binding.branch, dir: binding.rootDir }));
-          ctx.refreshExplorer();
-          editingBinding = false;
-          applyBindingLock();
-          refreshQr();
+          ctx.prepareBinding(binding).then(function (ok) {
+            if (!ok) return;
+            ctx.setBinding(binding);
+            tokenSnapshot = ctx.binding.token || '';
+            selectedOwner = binding.owner;
+            selectedRepo = binding.repo;
+            ctx.log(t('log.bound', {
+              repo: binding.owner + '/' + binding.repo, branch: binding.branch,
+              dir: binding.rootDir || t('sync.repoRoot')
+            }));
+            ctx.refreshExplorer();
+            editingBinding = false;
+            applyBindingLock();
+            refreshQr();
+          });
         }
       });
       refs.changeBtn = UI.button({
@@ -281,6 +299,7 @@
         onClick: function () {
           editingBinding = true;
           applyBindingLock();
+          refreshQr();
         }
       });
       refs.changeBtn.setAttribute('data-i18n', 'settings.github.change');
@@ -365,8 +384,22 @@
           owner: parts[0] || '',
           repo: parts.slice(1).join('/'),
           branch: String(refs.branchValue.textContent || 'main').trim() || 'main',
-          rootDir: refs.rootDir.value.trim() || 'docs',
+          // 空字符串表示仓库根目录，不能被兜底成 docs，否则会读错目录
+          rootDir: refs.rootDir.value.trim(),
           remember: refs.remember.checked
+        };
+      }
+
+      /** 当前真正生效的绑定快照：二维码必须与它一致，而不是跟表单里可能被改动的值一致 */
+      function effectiveBinding() {
+        var b = ctx.binding || {};
+        return {
+          token: String(b.token || '').trim(),
+          owner: b.owner || '',
+          repo: b.repo || '',
+          branch: b.branch || 'main',
+          rootDir: b.rootDir == null ? 'docs' : String(b.rootDir),
+          remember: b.remember !== false
         };
       }
 
@@ -405,7 +438,18 @@
 
       function refreshQr() {
         if (!QrSync) return;
-        var binding = readBindingFromForm();
+        // 编辑态下表单可能与已生效绑定不一致，此时不生成二维码，避免扫出错误配置
+        if (editingBinding) {
+          qrPayload = '';
+          qrBox.hidden = true;
+          qrStatus.textContent = t('settings.github.qrBindFirst');
+          qrStatus.removeAttribute('data-i18n');
+          qrCopyBtn.disabled = true;
+          qrScanBtn.disabled = false;
+          return;
+        }
+        var binding = effectiveBinding();
+        qrScanBtn.disabled = false;
         if (!binding.token || !binding.owner || !binding.repo) {
           qrPayload = '';
           qrBox.hidden = true;
@@ -429,6 +473,8 @@
           qrCopyBtn.disabled = true;
         }
       }
+
+      refreshQrRef = refreshQr;
 
       function openScanDialog() {
         if (!QrSync) return;
@@ -543,7 +589,7 @@
           ]),
           el('div', { class: 'qr-confirm-row' }, [
             el('span', { class: 'qr-confirm-label', text: t('settings.github.dir') }),
-            el('span', { class: 'qr-confirm-value', text: binding.rootDir })
+            el('span', { class: 'qr-confirm-value', text: binding.rootDir ? binding.rootDir : t('sync.repoRoot') })
           ])
         ]);
         var note = el('div', { class: 'modal-note', text: t('settings.github.qrConfirmHint') });
@@ -562,25 +608,31 @@
       }
 
       function applyImportedBinding(binding) {
-        ctx.setBinding({
+        var next = {
           token: binding.token, owner: binding.owner, repo: binding.repo,
           branch: binding.branch, rootDir: binding.rootDir, remember: true
+        };
+        ctx.prepareBinding(next).then(function (ok) {
+          if (!ok) return;
+          // setBinding 内部会在绑定变化后自动拉取一次，扫码导入不再停留在“只换配置不拉数据”
+          ctx.setBinding(next);
+          tokenSnapshot = ctx.binding.token || '';
+          ctx.toast(t('settings.github.qrImported'), 'ok');
+          ctx.log(t('settings.github.qrImported'));
+          ctx.refreshExplorer();
+          selectedOwner = binding.owner;
+          selectedRepo = binding.repo;
+          editingBinding = false;
+          refs.token.value = binding.token;
+          refs.remember.checked = true;
+          refs.rootDir.value = binding.rootDir == null ? 'docs' : binding.rootDir;
+          refs.repoValue.textContent = binding.owner + '/' + binding.repo;
+          refs.branchValue.textContent = binding.branch;
+          markSelected(refs.repoSearch, binding.owner + '/' + binding.repo);
+          markSelected(refs.branchSearch, binding.branch);
+          applyBindingLock();
+          refreshQr();
         });
-        ctx.toast(t('settings.github.qrImported'), 'ok');
-        ctx.log(t('settings.github.qrImported'));
-        ctx.refreshExplorer();
-        selectedOwner = binding.owner;
-        selectedRepo = binding.repo;
-        editingBinding = false;
-        refs.token.value = binding.token;
-        refs.remember.checked = true;
-        refs.rootDir.value = binding.rootDir;
-        refs.repoValue.textContent = binding.owner + '/' + binding.repo;
-        refs.branchValue.textContent = binding.branch;
-        markSelected(refs.repoSearch, binding.owner + '/' + binding.repo);
-        markSelected(refs.branchSearch, binding.branch);
-        applyBindingLock();
-        refreshQr();
       }
 
       closeLists(); // 打开设置时两个下拉默认收起；只有聚焦/输入才展开

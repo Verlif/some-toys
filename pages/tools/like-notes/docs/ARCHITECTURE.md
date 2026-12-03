@@ -95,7 +95,8 @@ flowchart TB
 | `saveActive(silent)` | function | 保存当前文档 |
 | `resolveConflict(choice)` | function | 兼容旧冲突入口 |
 | `showHistory(path)` | function | 打开历史版本弹窗 |
-| `syncNow(force)` | function | 手动同步（拉取 + 上传） |
+| `syncNow(force)` | function | 手动同步（拉取 + 上传）；不传 `force` 时按强制刷新处理，自动同步显式传 `false` |
+| `prepareBinding(binding)` | function | 绑定变更前的确认流程，返回 `Promise<boolean>`（`false` 表示用户取消） |
 | `refreshExplorer()` | function | 强制刷新文件树 |
 | `editor` / `images` / `explorer` / `settingsPanel` | object | 装配后回填的模块实例 |
 
@@ -123,7 +124,7 @@ flowchart TB
 4. 构造 `ctx`，实例化 `DocsStore`（等待其 `ready`）与 `GitHubDocs`。
 5. 依次创建 Settings / Explorer / Editor / Images 模块。
 6. `store.ready` 后打开最近一篇本地文档，刷新文件树、标签页、状态徽标。
-7. `setTimeout(() => pullFromRemote({ push: false, silent: true }), 0)`：**只拉取，绝不上传**。
+7. `setTimeout(() => pullFromRemote({ push: false, silent: true, force: true }), 0)`：**只拉取，绝不上传**，并且强制绕过响应缓存，保证启动时拿到远端最新清单。
 8. 若未绑定或离线，`pullFromRemote` 直接返回，零 API 调用。
 
 ### 5.2 拉取（`pullFromRemote`）
@@ -142,14 +143,26 @@ flowchart TB
 
 注意：`listTree` 返回 `truncated: true` 时跳过“远端删除”判定，避免不完整清单误删本地文档。
 
+补充约定：
+
+- **强制刷新**：手动同步（`syncNow()` / 顶栏按钮 / 文件树刷新按钮）会给 `listTree` 与每个 `getFile` 传 `force: true`，绕过 Git Tree 的 60 秒与 contents 的 5 分钟 TTL；自动同步保持缓存优先。若下载到的正文 blob sha 与清单中的 sha 不一致（命中陈旧缓存），会先 `invalidateDoc` 再强制重取一次。
+- **同步前落盘**：开始拉取前若当前文档有未保存的编辑，先 `saveActive()` 写入 pending，避免远端内容覆盖尚未落盘的修改。
+- **诊断而不是静默成功**：日志汇总清单篇数、实际拉取/删除/上传数；`maxFetch` 截断时提示「还有 N 篇未拉，再点同步继续」；清单为空但仓库里存在 `.md`（`repoMdCount > 0`）时提示检查绑定的根目录，而不是只报「同步完成」。
+
 ### 5.3 同步（`syncNow`）
 
-`syncNow(force)` 等价于 `pullFromRemote({ force, push: true })`。拉看无冲突后串行执行 `pushPending()`：
+`syncNow(force)` 等价于 `pullFromRemote({ force, push: true })`；手动入口不传 `force` 时默认 `true`（强制刷新），自动同步传 `false`。拉看无冲突后串行执行 `pushPending()`：
 
 - `pending.op === 'upsert'` → `client.putFile(path, serialize(doc), message, doc.sha)`
 - `pending.op === 'delete'` → `client.deleteFile(path, message, doc.sha)`
 - 成功后 `store.markSynced(path, sha, etag)`
 - 遇到 `409`：先 `client.invalidateDoc(path)` 再强制拉取远端最新内容，调用 `markConflictWithRemote`，保留本地排队状态。
+
+### 5.3.1 绑定切换与二维码
+
+- 「设置 → GitHub → 二维码同步」的二维码按**已生效绑定**（`ctx.binding`）生成，而不是表单草稿；处于「更换」编辑态时禁用二维码并提示先绑定，避免扫到与电脑端不一致的旧配置。
+- 绑定信息变化时 `setBinding` 会先走 `prepareBinding`：本地已有文档或 pending 时弹三选确认（保留本地并重新上传 / 清空本地后重新拉取 / 取消），随后 `DocsStore.resetForBinding()` 清空 tree 缓存，并按需自动拉取一次（扫码导入即属于此路径）。
+- `rootDir` 为空串表示**仓库根目录**，会原样保存在绑定与二维码载荷中（不再回退为 `docs`）。
 
 ### 5.4 冲突处理
 

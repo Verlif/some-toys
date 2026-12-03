@@ -402,6 +402,54 @@
     this.onChange();
   };
 
+  /**
+   * 切换绑定（仓库/分支/目录）时重置本地同步状态。
+   * keepDocs=false：清空本地文档与待同步队列，旧仓库数据不再参与同步；
+   * keepDocs=true：保留文档内容，但清掉旧仓库的 sha/etag 并全部重新标记为待同步。
+   */
+  DocsStore.prototype.resetForBinding = function (keepDocs) {
+    var self = this;
+    var docPaths = Object.keys(this.docs);
+    var pendingPaths = Object.keys(this.pending);
+    var kept = [];
+    if (keepDocs) {
+      docPaths.forEach(function (path) {
+        var doc = self.docs[path];
+        if (!doc || doc.deleted) {
+          delete self.docs[path];
+          return;
+        }
+        doc.sha = null;
+        doc.etag = null;
+        doc.syncedAt = 0;
+        doc.conflict = false;
+        doc.remote = null;
+        self.pending[path] = {
+          path: path,
+          op: 'upsert',
+          updatedAt: doc.updatedAt || now(),
+          deviceId: self.deviceId
+        };
+        kept.push(path);
+      });
+      var droppedPending = pendingPaths.filter(function (path) { return kept.indexOf(path) < 0; });
+      droppedPending.forEach(function (path) { delete self.pending[path]; });
+      this._delPending(droppedPending);
+      this._putDocs(kept);
+      this._putPending(kept);
+    } else {
+      this.docs = {};
+      this.pending = {};
+      this._delDocs(docPaths);
+      this._delPending(pendingPaths);
+    }
+    this.tree = { map: {}, fetchedAt: 0 };
+    if (Storage) this._enqueue(function () {
+      return Storage.kvPut('tree', { map: {}, fetchedAt: 0 });
+    });
+    this.onChange();
+  };
+
   DocsStore.prototype.setTree = function (map, fetchedAt) {
     var tree = { map: map || {}, fetchedAt: fetchedAt || now() };
     this.tree = tree;

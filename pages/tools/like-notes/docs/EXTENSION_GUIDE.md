@@ -113,13 +113,16 @@
 
 这是风险最高的区域，必须谨慎：
 
-1. 启动拉取只能调用 `pullFromRemote({ push: false, silent: true })`，**不能上传**。
+1. 启动拉取只能调用 `pullFromRemote({ push: false, silent: true, force: true })`，**不能上传**。
 2. 发现冲突必须整批中止：不执行 `applyRemote`、不执行 `pushPending`。
 3. 冲突展示必须并排显示本地与远端内容，且给用户三个选择。
 4. `keepLocal` 的 sha 规则不能破坏：远端存在保留 sha，远端删除清空 sha。
 5. `tree.truncated` 时跳过远端删除判定。
 6. 上传 409 时先 `invalidateDoc` 再强制拉取，避免拿到 304 旧内容。
 7. 每次成功同步后写 IndexedDB `kv:lastSync` 并刷新状态徽标。
+8. 手动同步入口必须走 `syncNow()`（默认 `force: true`）或显式 `pullFromRemote({ force: true, ... })`，用 `force` 绕过 Git Tree 60 秒 / contents 5 分钟缓存；自动同步才保留缓存优先。拉到的正文 sha 与清单不一致时先 `invalidateDoc` 再强制重取。
+9. 判定“没有可拉取的内容”不能只写 noPending：目录下 0 篇而仓库存在 `.md`（`repoMdCount`）、`maxFetch` 截断都要给出提示，否则用户会看到“什么都没拉就同步成功”。
+10. 切换绑定必须走 `ctx.prepareBinding(binding)`，不要直接 `setBinding()`；`setBinding` 内部负责同步 `ctx.binding` 引用并在绑定变化后清空 `lastSync`、自动拉取。
 8. 改动后用 DOM 桩注入假 `GitHubDocs` 验证冲突路径，且断言没有 `putFile` 调用。
 
 ## 10. 验证清单（每次改动都建议跑）

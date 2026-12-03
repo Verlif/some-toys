@@ -108,7 +108,9 @@
     this.owner = options.owner || '';
     this.repo = options.repo || '';
     this.branch = options.branch || 'main';
-    this.rootDir = String(options.rootDir || 'docs').replace(/^\/+|\/+$/g, '');
+    // 空字符串代表仓库根目录（用户显式配置），只有未配置时才回退到 docs
+    this.rootDir = options.rootDir == null
+      ? 'docs' : String(options.rootDir).replace(/^\/+|\/+$/g, '');
     this.onLog = options.onLog || function () {};
     var configuredRetries = Number(options.maxRetries);
     this.maxRetries = isFinite(configuredRetries)
@@ -496,7 +498,7 @@
 
   /** 一次调用获取目录下全部 md 文件及其 blob sha */
   GitHubDocs.prototype.listTree = function (force) {
-    if (!this.owner || !this.repo) return Promise.resolve({ files: [], truncated: false });
+    if (!this.owner || !this.repo) return Promise.resolve({ files: [], truncated: false, repoMdCount: 0 });
     var self = this;
     var path = '/repos/' + enc(this.owner) + '/' + enc(this.repo) + '/git/trees/' +
       enc(this.branch) + '?recursive=1';
@@ -505,8 +507,11 @@
       var prefix = self.rootDir ? self.rootDir + '/' : '';
       var files = [];
       var folders = [];
+      // 过滤目录前统计仓库里全部 md，便于上层判断“目录配错”还是“仓库真的没有文档”
+      var repoMdCount = 0;
       (data.tree || []).forEach(function (item) {
         if (item.type !== 'blob' || !item.path) return;
+        if (/\.md$/i.test(item.path)) repoMdCount++;
         if (prefix && item.path.indexOf(prefix) !== 0) return;
         var rel = prefix ? item.path.slice(prefix.length) : item.path;
         if (/\.md$/i.test(rel)) {
@@ -521,14 +526,15 @@
         folders: folders,
         truncated: !!data.truncated,
         sha: data.sha || null,
-        fromCache: !!res.fromCache
+        fromCache: !!res.fromCache,
+        repoMdCount: repoMdCount
       };
     }).catch(function (err) {
       // 空仓库没有分支：tree 接口可能返回 404，也可能返回 409 Git Repository is empty.
       // 两种情况都自动建立初始提交，再当作空清单继续本轮同步，避免同步在读取阶段就中断。
       function emptyResult() {
         return self._bootstrapEmptyRepo().then(function () {
-          return { files: [], folders: [], truncated: false, sha: null, fromCache: false };
+          return { files: [], folders: [], truncated: false, sha: null, fromCache: false, repoMdCount: 0 };
         });
       }
       if (err.code === 'EMPTY_REPO') return emptyResult(); // 409 已经确定是空仓库，无需再查仓库信息
