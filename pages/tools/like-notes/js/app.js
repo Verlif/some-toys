@@ -1768,6 +1768,23 @@
     dom.topbarActions.appendChild(dom.offlineBtn);
     dom.topbarActions.appendChild(dom.syncBtn);
     dom.topbarActions.appendChild(themeBtn);
+
+    // 左上角品牌图标是最顺手的设置入口，移动端活动栏隐藏后也能打开设置
+    if (dom.brand) {
+      dom.brand.setAttribute('role', 'button');
+      dom.brand.setAttribute('tabindex', '0');
+      dom.brand.setAttribute('data-i18n-title', 'nav.settings');
+      dom.brand.title = t('nav.settings');
+      dom.brand.addEventListener('click', function () {
+        if (settingsPanel) settingsPanel.open();
+      });
+      dom.brand.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+          e.preventDefault();
+          if (settingsPanel) settingsPanel.open();
+        }
+      });
+    }
   }
 
   function isMobileLayout() { return !!(mobileQuery && mobileQuery.matches); }
@@ -1913,6 +1930,7 @@
     dom.statusUpdated = document.getElementById('statusUpdated');
     dom.rateStatus = document.getElementById('rateStatus');
     dom.logPanel = document.getElementById('logPanel');
+    dom.brand = document.querySelector('.brand');
 
     // 应用元数据、语言与 API 缓存都改为 IndexedDB 异步读取，加载完再装配界面
     loadState().then(function () {

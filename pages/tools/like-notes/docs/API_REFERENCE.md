@@ -227,7 +227,7 @@ App.UI.prompt(message, value?, opts?) // Promise<string|null>
 
 ## 6. Features 模块
 
-功能模块通过 `App.Features.<Name>.create(...)` 构造，依赖 `ctx`（见 [ARCHITECTURE.md](ARCHITECTURE.md)）；`SmartKeys` 例外，是无状态的纯函数集合。
+功能模块通过 `App.Features.<Name>.create(...)` 构造，依赖 `ctx`（见 [ARCHITECTURE.md](ARCHITECTURE.md)）；`SmartKeys` 与 `QrSync` 例外，是无状态的纯函数集合。
 
 ### 6.1 Settings
 
@@ -235,7 +235,7 @@ App.UI.prompt(message, value?, opts?) // Promise<string|null>
 App.Features.Settings.create(ctx) // -> { open() }
 ```
 
-五个标签：`general` / `github` / `editor` / `sync` / `about`。GitHub 标签负责 PAT 输入、仓库/分支加载、`UI.busy` 蒙层与绑定。
+四个标签：`general` / `github` / `editor` / `about`。GitHub 标签负责 PAT 输入、仓库/分支加载、`UI.busy` 蒙层与绑定，并提供「二维码同步」区：把 `{token, owner, repo, branch, rootDir}` 加密成二维码，或调用摄像头/相册识别二维码导入绑定。
 
 ### 6.2 Explorer
 
@@ -282,6 +282,25 @@ App.Features.SmartKeys.tableInfo(line)     // 表格列数与是否分隔行
 ```
 
 所有编辑方法返回统一的编辑描述 `{ from, to, insert, selStart, selEnd }`（把 `text.slice(from, to)` 替换为 `insert`，再把选区设为 `selStart..selEnd`），返回 `null` 表示交回浏览器默认行为。回车支持列表/任务/有序/引用续写、空项退出、表格续行、代码围栏补齐；`indent`/`outdent` 按行整体缩进；配对方法支持自动补全、跳过闭合符、成对退格与选区包裹。
+
+### 6.6 QrSync
+
+文件：`js/features/qr-sync.js`，不依赖 DOM，`settings.js` 只负责面板与弹窗。二维码内容为 `LQ1.` + base64url(nonce + 密文)，明文是 `LN1` + JSON `{ token, owner, repo, branch, rootDir }`；加密为 SHA-256 计数器模式异或（KEY 内置常量），属于**混淆级**保护，扫码方仍需本应用才能解码。
+
+```js
+App.Features.QrSync.PREFIX                          // 'LQ1.'
+App.Features.QrSync.encodePayload(binding)          // string
+App.Features.QrSync.decodePayload(text)             // binding；非法/篡改抛 Error('invalid'|'corrupt')
+App.Features.QrSync.drawQr(canvas, text, { size, margin }) // 画到 canvas
+App.Features.QrSync.decodeImageData(imageData)      // string | null
+App.Features.QrSync.decodeImageElement(img)         // Promise<string|null>
+App.Features.QrSync.decodeVideoFrame(video, sampleWidth) // string | null
+App.Features.QrSync.isCameraSupported()             // boolean（需安全上下文 + getUserMedia）
+App.Features.QrSync.cameraStream()                  // Promise<MediaStream>
+App.Features.QrSync.stopStream(stream)              // 释放摄像头
+```
+
+`drawQr` 依赖全局 `qrcode`（`js/vendor/qrcode-generator.min.js`），解码依赖全局 `jsQR`（`js/vendor/jsqr.min.js`）；库缺失时 `drawQr` 抛 `Error('lib')`，解码返回 `null`。`file://` 或无摄像头环境下扫码弹窗自动退回「从相册/拍照选择图片」。
 
 ## 7. ConfigSync（遗留）
 

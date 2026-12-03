@@ -2,7 +2,7 @@
 
 ## 1. 项目定位
 
-这是一个**纯前端**的 GitHub 文档知识库 demo：浏览器直接调用 GitHub REST API，把仓库中的 Markdown 文件当作知识库文档。没有后端、没有构建步骤、没有 CDN 依赖。
+这是一个**纯前端**的 GitHub 文档知识库 demo：浏览器直接调用 GitHub REST API，把仓库中的 Markdown 文件当作知识库文档。没有后端、没有构建步骤、没有 CDN 依赖；`js/vendor/` 内置了两个第三方小库（二维码生成/识别），随仓库一起加载。
 
 技术形态：
 
@@ -10,6 +10,7 @@
 - 原生 DOM API + CSS 变量，无第三方 UI 框架。
 - 数据落在 `IndexedDB`（`docs-kb`，六个仓库），首次启动自动迁移旧 `localStorage` 数据；GitHub 作为远端存储与版本历史。
 - ZIP 导出/导入使用原生 `CompressionStream` / `DecompressionStream`，不支持时回退 STORE，保持零依赖。
+- 二维码生成/识别使用 `js/vendor/` 内置的 qrcode-generator（MIT）与 jsQR（Apache-2.0），不请求 CDN；许可说明见 `js/vendor/README.md`。
 
 > 全局协作规则（来自 `~/.dsh/AGENTS.md`）：**改动文件/配置、执行命令、创建或删除内容前，先给出简短计划并停止等待用户明确批准；每完成一项用自然语言汇报；提问引用编号前先在正文列全清单。** 后续维护同样适用。
 
@@ -68,7 +69,9 @@ PAT 只在勾选“记住令牌”时持久化到 IndexedDB `kv` 的 `binding`�
         ├── settings.js     # 设置中心
         ├── explorer.js     # 文件树/标签/搜索/右键菜单/拖放
         ├── editor.js       # 编辑器工具栏/预览/大纲/视图切换
+        ├── smart-keys.js   # 纯函数：Markdown 智能键
         └── images.js       # 图片粘贴/拖放上传到 docs/assets/
+    └── vendor/             # 内置第三方库（qrcode-generator、jsQR）与许可说明
 ```
 
 ## 4. 加载顺序
@@ -84,6 +87,9 @@ docs-store.js
 markdown.js
 i18n.js
 ui.js
+vendor/qrcode-generator.min.js  # 暴露出全局 qrcode，qr-sync.js 依赖
+vendor/jsqr.min.js              # 暴露出全局 jsQR，qr-sync.js 依赖
+features/qr-sync.js             # 暴露 App.Features.QrSync，settings.js 依赖
 features/settings.js
 features/explorer.js
 features/smart-keys.js
@@ -107,6 +113,7 @@ CSS 入口为 `css/style.css`，按 `tokens → components → layout → markdo
 | `App.Features.Editor` | `js/features/editor.js` | `{ create(ctx, mounts) }` |
 | `App.Features.Images` | `js/features/images.js` | `{ create(ctx) }` |
 | `App.Features.SmartKeys` | `js/features/smart-keys.js` | `{ enter, typePair, backspacePair, shouldIndent, indent, outdent, lineInfo, fenceLine, tableInfo, indentUnit }`（纯函数，无 `create`） |
+| `App.Features.QrSync` | `js/features/qr-sync.js` | `{ PREFIX, sha256, utf8Encode, utf8Decode, encodePayload, decodePayload, drawQr, decodeImageData, decodeImageElement, decodeVideoFrame, isCameraSupported, cameraStream, stopStream }`（纯函数，无 `create`） |
 | `DocsStore` | `js/docs-store.js` | 构造函数，`DocsStore.parse/serialize` 静态方法 |
 | `GitHubDocs` | `js/github-docs.js` | 构造函数，`GitHubDocs.encode/decode` 静态方法 |
 | `Markdown` | `js/markdown.js` | `{ render, escapeHtml, safeUrl, inline }` |

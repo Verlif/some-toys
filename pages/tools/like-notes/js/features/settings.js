@@ -5,6 +5,33 @@
   var Features = App.Features = App.Features || {};
   var UI = App.UI;
   var el = UI.el, t;
+  // 二维码同步模块（js/features/qr-sync.js 在本文件之前加载）
+  var QrSync = App.Features.QrSync || null;
+
+  function maskToken(token) {
+    token = String(token || '');
+    if (!token) return '';
+    if (token.length <= 10) return '••••••';
+    return token.slice(0, 4) + '••••••' + token.slice(-4);
+  }
+
+  /** 复制文本：优先异步剪贴板，失败时用隐藏 textarea 兜底 */
+  function copyText(text, done) {
+    function legacy() {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.style.cssText = 'position:fixed;top:-1000px;left:-1000px;opacity:0';
+      document.body.appendChild(area);
+      area.select();
+      var ok = false;
+      try { ok = !!(document.execCommand && document.execCommand('copy')); } catch (err) { ok = false; }
+      document.body.removeChild(area);
+      if (done) done(ok);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { if (done) done(true); }, legacy);
+    } else legacy();
+  }
 
   function create(ctx) {
     t = function (key, params) { return ctx.t(key, params); };
@@ -35,6 +62,7 @@
         title: t('settings.title'),
         wide: true,
         class: 'modal-settings',
+        maskClass: 'modal-mask-settings',
         content: [buildTabs(), el('div', { class: 'tab-body', id: 'settings-panels' })],
         actions: [saveState, footerActions]
       });
@@ -175,6 +203,7 @@
               if (selectedOwner && selectedRepo) loadBranches();
             }, 350);
           }
+          refreshQr();
         }
       });
       refs.remember = el('input', { type: 'checkbox', checked: ctx.binding.remember !== false });
@@ -232,15 +261,7 @@
       refs.bindBtn = UI.button({
         label: t('settings.github.bind'), variant: 'primary',
         onClick: function () {
-          var parts = String(refs.repoValue.textContent || '').split('/');
-          var binding = {
-            token: refs.token.value.trim(),
-            owner: parts[0] || '',
-            repo: parts[1] || '',
-            branch: refs.branchValue.textContent || 'main',
-            rootDir: refs.rootDir.value.trim() || 'docs',
-            remember: refs.remember.checked
-          };
+          var binding = readBindingFromForm();
           if (!binding.token || !binding.owner || !binding.repo) {
             ctx.toast(t('log.notBound'), 'warn');
             return;
@@ -252,6 +273,7 @@
           ctx.refreshExplorer();
           editingBinding = false;
           applyBindingLock();
+          refreshQr();
         }
       });
       refs.changeBtn = UI.button({
@@ -335,8 +357,235 @@
         markSelected(refs.repoSearch, ctx.binding.owner + '/' + ctx.binding.repo);
         markSelected(refs.branchSearch, ctx.binding.branch || 'main');
       }
+      // ----- 二维码同步：把本机 GitHub 配置加密后分享到另一台设备 -----
+      function readBindingFromForm() {
+        var parts = String(refs.repoValue.textContent || '').split('/');
+        return {
+          token: refs.token.value.trim(),
+          owner: parts[0] || '',
+          repo: parts.slice(1).join('/'),
+          branch: String(refs.branchValue.textContent || 'main').trim() || 'main',
+          rootDir: refs.rootDir.value.trim() || 'docs',
+          remember: refs.remember.checked
+        };
+      }
+
+      var qrCanvas = el('canvas', { class: 'qr-canvas' });
+      var qrPayload = '';
+      var qrStatus = el('div', { class: 'modal-note qr-status', text: t('settings.github.qrHint') });
+      qrStatus.setAttribute('data-i18n', 'settings.github.qrHint');
+      var qrBox = el('div', { class: 'qr-box' }, [qrCanvas]);
+      var qrRefreshBtn = UI.button({
+        label: t('settings.github.qrRefresh'), iconName: 'refresh', small: true,
+        onClick: function () { refreshQr(); }
+      });
+      qrRefreshBtn.setAttribute('data-i18n', 'settings.github.qrRefresh');
+      var qrCopyBtn = UI.button({
+        label: t('settings.github.qrCopy'), iconName: 'copy', small: true, disabled: true,
+        onClick: function () {
+          if (!qrPayload) return;
+          copyText(qrPayload, function (ok) {
+            if (ok) ctx.toast(t('settings.github.qrCopied'), 'ok');
+            else ctx.toast(t('settings.github.qrCopyFailed'), 'warn');
+          });
+        }
+      });
+      qrCopyBtn.setAttribute('data-i18n', 'settings.github.qrCopy');
+      var qrScanBtn = UI.button({
+        label: t('settings.github.qrScan'), iconName: 'scan', variant: 'primary', small: true,
+        onClick: openScanDialog
+      });
+      qrScanBtn.setAttribute('data-i18n', 'settings.github.qrScan');
+      var qrSide = el('div', { class: 'qr-side' }, [
+        qrStatus,
+        el('div', { class: 'field-row github-actions' }, [qrRefreshBtn, qrCopyBtn])
+      ]);
+      var qrLayout = el('div', { class: 'qr-sync' }, [qrBox, qrSide]);
+      var qrScanRow = el('div', { class: 'field-row github-actions' }, [qrScanBtn]);
+
+      function refreshQr() {
+        if (!QrSync) return;
+        var binding = readBindingFromForm();
+        if (!binding.token || !binding.owner || !binding.repo) {
+          qrPayload = '';
+          qrBox.hidden = true;
+          qrStatus.textContent = t('settings.github.qrNeedBinding');
+          qrStatus.removeAttribute('data-i18n');
+          qrCopyBtn.disabled = true;
+          return;
+        }
+        try {
+          qrPayload = QrSync.encodePayload(binding);
+          QrSync.drawQr(qrCanvas, qrPayload, { size: 200 });
+          qrBox.hidden = false;
+          qrStatus.textContent = t('settings.github.qrHint');
+          qrStatus.setAttribute('data-i18n', 'settings.github.qrHint');
+          qrCopyBtn.disabled = false;
+        } catch (err) {
+          qrPayload = '';
+          qrBox.hidden = true;
+          qrStatus.textContent = t('settings.github.qrNeedBinding');
+          qrStatus.removeAttribute('data-i18n');
+          qrCopyBtn.disabled = true;
+        }
+      }
+
+      function openScanDialog() {
+        if (!QrSync) return;
+        var stream = null, rafId = null, lastScan = 0, closed = false, finishing = false;
+        var video = el('video', { class: 'qr-scan-video', autoplay: true, muted: true });
+        video.setAttribute('playsinline', '');
+        var hint = el('div', { class: 'modal-note', text: t('settings.github.qrScanHint') });
+        hint.setAttribute('data-i18n', 'settings.github.qrScanHint');
+        var pickInput = el('input', { type: 'file', accept: 'image/*' });
+        pickInput.setAttribute('capture', 'environment');
+        pickInput.style.display = 'none';
+        var pickBtn = UI.button({ label: t('settings.github.qrPickImage'), iconName: 'image', onClick: function () { pickInput.click(); } });
+        pickBtn.setAttribute('data-i18n', 'settings.github.qrPickImage');
+        var dialog = UI.modal({
+          title: t('settings.github.qrScanTitle'),
+          class: 'modal-scan',
+          maskClass: 'modal-mask-sheet',
+          content: [video, hint, pickInput],
+          actions: [
+            pickBtn,
+            UI.button({ label: t('common.close'), onClick: function () { dialog.close(); } })
+          ],
+          onClose: cleanup
+        });
+
+        function cleanup() {
+          if (closed) return;
+          closed = true;
+          if (rafId) { window.cancelAnimationFrame(rafId); rafId = null; }
+          QrSync.stopStream(stream);
+          stream = null;
+          try {
+            video.pause();
+            video.srcObject = null;
+          } catch (err) { /* 忽略 */ }
+          pickInput.remove();
+        }
+
+        function handleText(text) {
+          if (finishing) return;
+          finishing = true;
+          cleanup();
+          dialog.close();
+          showImportConfirm(text);
+        }
+
+        function startLoop() {
+          function tick() {
+            if (closed) return;
+            rafId = window.requestAnimationFrame(tick);
+            var now = Date.now();
+            if (now - lastScan < 200) return;
+            lastScan = now;
+            var text = null;
+            try { text = QrSync.decodeVideoFrame(video, 640); } catch (err) { text = null; }
+            if (text) handleText(text);
+          }
+          rafId = window.requestAnimationFrame(tick);
+        }
+
+        pickInput.addEventListener('change', function () {
+          var file = pickInput.files && pickInput.files[0];
+          if (!file) return;
+          var url = URL.createObjectURL(file);
+          var image = new Image();
+          image.onload = function () {
+            var text = null;
+            try { text = QrSync.decodeImageElement(image); } catch (err) { text = null; }
+            URL.revokeObjectURL(url);
+            if (text) handleText(text);
+            else hint.textContent = t('settings.github.qrBadCode');
+          };
+          image.onerror = function () {
+            URL.revokeObjectURL(url);
+            hint.textContent = t('settings.github.qrBadCode');
+          };
+          image.src = url;
+        });
+
+        if (QrSync.isCameraSupported()) {
+          QrSync.cameraStream().then(function (s) {
+            if (closed) { QrSync.stopStream(s); return; }
+            stream = s;
+            video.srcObject = s;
+            var played = video.play();
+            if (played && played.catch) played.catch(function () { /* 浏览器可能要求手势，忽略 */ });
+            startLoop();
+          }).catch(function () {
+            if (!closed) hint.textContent = t('settings.github.qrCameraUnavailable');
+          });
+        } else {
+          hint.textContent = t('settings.github.qrCameraUnavailable');
+        }
+      }
+
+      function showImportConfirm(text) {
+        var binding;
+        try { binding = QrSync.decodePayload(text); }
+        catch (err) { ctx.toast(t('settings.github.qrBadCode'), 'error'); return; }
+        var summary = el('div', { class: 'qr-confirm' }, [
+          el('div', { class: 'qr-confirm-row' }, [
+            el('span', { class: 'qr-confirm-label', text: t('settings.github.qrTokenLabel') }),
+            el('span', { class: 'qr-confirm-value', text: maskToken(binding.token) })
+          ]),
+          el('div', { class: 'qr-confirm-row' }, [
+            el('span', { class: 'qr-confirm-label', text: t('settings.github.repo') }),
+            el('span', { class: 'qr-confirm-value', text: binding.owner + '/' + binding.repo })
+          ]),
+          el('div', { class: 'qr-confirm-row' }, [
+            el('span', { class: 'qr-confirm-label', text: t('settings.github.branch') }),
+            el('span', { class: 'qr-confirm-value', text: binding.branch })
+          ]),
+          el('div', { class: 'qr-confirm-row' }, [
+            el('span', { class: 'qr-confirm-label', text: t('settings.github.dir') }),
+            el('span', { class: 'qr-confirm-value', text: binding.rootDir })
+          ])
+        ]);
+        var note = el('div', { class: 'modal-note', text: t('settings.github.qrConfirmHint') });
+        note.setAttribute('data-i18n', 'settings.github.qrConfirmHint');
+        var confirmDialog = UI.modal({
+          title: t('settings.github.qrConfirmTitle'),
+          content: [summary, note],
+          actions: [
+            UI.button({ label: t('common.cancel'), onClick: function () { confirmDialog.close(); } }),
+            UI.button({ label: t('settings.github.qrImport'), variant: 'primary', onClick: function () {
+              applyImportedBinding(binding);
+              confirmDialog.close();
+            } })
+          ]
+        });
+      }
+
+      function applyImportedBinding(binding) {
+        ctx.setBinding({
+          token: binding.token, owner: binding.owner, repo: binding.repo,
+          branch: binding.branch, rootDir: binding.rootDir, remember: true
+        });
+        ctx.toast(t('settings.github.qrImported'), 'ok');
+        ctx.log(t('settings.github.qrImported'));
+        ctx.refreshExplorer();
+        selectedOwner = binding.owner;
+        selectedRepo = binding.repo;
+        editingBinding = false;
+        refs.token.value = binding.token;
+        refs.remember.checked = true;
+        refs.rootDir.value = binding.rootDir;
+        refs.repoValue.textContent = binding.owner + '/' + binding.repo;
+        refs.branchValue.textContent = binding.branch;
+        markSelected(refs.repoSearch, binding.owner + '/' + binding.repo);
+        markSelected(refs.branchSearch, binding.branch);
+        applyBindingLock();
+        refreshQr();
+      }
+
       closeLists(); // 打开设置时两个下拉默认收起；只有聚焦/输入才展开
       applyBindingLock();
+      refreshQr();
       return el('div', { class: 'settings-panel settings-panel-github' }, [
         section('settings.github.section.auth', [
           UI.field(t('settings.github.token'), refs.token, 'settings.github.token'),
@@ -356,6 +605,10 @@
           ghDelayWrap,
           syncFields,
           syncNotes
+        ]),
+        section('settings.github.section.qr', [
+          qrLayout,
+          qrScanRow
         ])
       ]);
     }

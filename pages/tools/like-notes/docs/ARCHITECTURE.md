@@ -15,6 +15,9 @@ flowchart TB
     APP --> EDT[features/editor.js]
     APP --> SK[features/smart-keys.js]
     APP --> IMG[features/images.js]
+    SET --> QR[features/qr-sync.js]
+    QR --> VQ[vendor/qrcode-generator.min.js]
+    QR --> VJ[vendor/jsqr.min.js]
     SET --> UI
     EXP --> UI
     EDT --> UI
@@ -47,11 +50,13 @@ flowchart TB
 | Markdown | `js/markdown.js` | 安全渲染 Markdown 子集、生成大纲、双链与任务项 | 编辑器交互 |
 | i18n | `js/i18n.js` | 三语字典、`data-i18n` 属性扫描、语言切换通知 | 业务状态 |
 | UI 工厂 | `js/ui.js` | 元素/图标/按钮/输入/菜单/弹窗/确认/提示/toast/busy | 业务数据 |
-| 设置中心 | `js/features/settings.js` | 五个设置标签、GitHub 绑定流程、busy 遮罩 | 持久化实现 |
+| 设置中心 | `js/features/settings.js` | 五个设置标签、GitHub 绑定流程、二维码同步展示/扫码导入、busy 遮罩 | 持久化实现 |
 | 文件树 | `js/features/explorer.js` | 文件夹/标签/搜索树、右键菜单、拖放移动 | 文档内容编辑 |
 | 编辑器 | `js/features/editor.js` | 标题/标签输入、工具栏、源码/预览分栏、大纲、冲突条 | 文件 CRUD |
 | 图片 | `js/features/images.js` | 粘贴/拖放/选择图片，上传或内联 dataURL | Markdown 渲染 |
 | 智能键 | `js/features/smart-keys.js` | 纯函数：列表/引用/任务续写、行缩进、括号配对、表格与围栏续行 | DOM 与业务状态 |
+| 二维码同步 | `js/features/qr-sync.js` | 纯函数：绑定载荷加密/解析、二维码绘制、摄像头帧与图片解码 | 设置面板布局、持久化 |
+| 内置第三方库 | `js/vendor/` | qrcode-generator 1.4.4（MIT）生成二维码、jsQR 1.4.0（Apache-2.0）识别二维码 | 业务逻辑（许可说明见目录内 README） |
 
 `js/config-sync.js` 是原始单文件配置同步 demo 的遗留代码。当前知识库**不使用**它的同步能力，只在 `js/idb.js:migrateLegacy()` 中读取一次 `config-sync:github-binding`，用于把旧用户的绑定迁移到 IndexedDB `kv:binding`。
 

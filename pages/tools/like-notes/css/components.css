@@ -301,3 +301,52 @@
 @keyframes pop-up { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes pop-down { from { opacity: 0; transform: translateY(-5px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes toast-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+
+/* ---------- 二维码同步（设置 → GitHub） ---------- */
+.qr-sync { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.qr-box {
+  flex: none; padding: 10px; line-height: 0;
+  border: 1px solid var(--border); border-radius: 12px; background: #fff; box-shadow: var(--shadow-sm);
+}
+.qr-canvas { display: block; width: 200px; height: 200px; image-rendering: pixelated; }
+.qr-side { display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: 0; }
+.qr-status { color: var(--text-2); }
+.qr-confirm {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2);
+}
+.qr-confirm-row { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; font-size: 13px; }
+.qr-confirm-label { flex: none; color: var(--muted); }
+.qr-confirm-value { color: var(--text); text-align: right; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); }
+.qr-scan-video { display: block; width: 100%; max-height: 52vh; border-radius: var(--radius); background: #000; object-fit: cover; }
+.modal-scan .modal-body { padding: 16px 20px; }
+.modal-scan .modal-note { margin: 10px 0 0; }
+
+/* 扫描弹窗在小屏以底部弹层呈现，方便单手操作 */
+.modal-mask.modal-mask-sheet { align-items: flex-end; padding: 0; }
+.modal-mask-sheet .modal-scan { width: 100%; max-width: 560px; border-radius: 16px 16px 0 0; }
+
+/* 设置弹窗移动端：全屏抽屉 + 横向标签栏 */
+@media (max-width: 820px) {
+  .modal-mask.modal-mask-settings { align-items: stretch; justify-content: stretch; padding: 0; }
+  .modal-mask-settings .modal-settings {
+    width: 100%; max-width: none; height: 100%; min-height: 0; max-height: none;
+    border: none; border-radius: 0; animation: fade-in var(--motion) var(--ease-out);
+  }
+  .modal-settings .modal-body { flex-direction: column; }
+  .modal-settings .tabs {
+    flex-direction: row; width: auto; max-width: none; gap: 6px; padding: 8px 10px;
+    overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch;
+    border-right: none; border-bottom: 1px solid var(--border);
+  }
+  .modal-settings .tab { flex: none; width: auto; padding: 9px 12px; white-space: nowrap; }
+  .modal-settings .tab-body { padding: 14px 14px 18px; }
+  .modal-settings .modal-header { padding: 12px 14px; }
+  .modal-settings .modal-footer { padding: 10px 14px; }
+  /* 16px 字号避免 iOS 聚焦输入框时自动放大页面 */
+  .modal-settings .input, .modal-settings .select, .modal-settings textarea { font-size: 16px; }
+  .modal-settings .settings-grid { grid-template-columns: 1fr; }
+  .modal-settings .settings-section { padding: 12px 12px 14px; }
+  .modal-settings .qr-sync { gap: 12px; }
+  .modal-settings .qr-canvas { width: 168px; height: 168px; }
+}

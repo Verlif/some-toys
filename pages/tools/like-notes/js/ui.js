@@ -38,6 +38,7 @@
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1-1"/>',
     copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    scan: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M4 12h16"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 4v4h4M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 20v-4h-4"/>',
     filter: '<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',
     bold: '<path d="M7 4h6a4 4 0 0 1 0 8H7zM7 12h7a4 4 0 0 1 0 8H7z"/>',
@@ -233,7 +234,7 @@
       el('div', { class: 'modal-header' }, [titleNode, closeBtn]),
       body, footer
     ]);
-    var mask = el('div', { class: 'modal-mask', onMousedown: function (e) { if (e.target === mask) instance.close(); } }, [root]);
+    var mask = el('div', { class: 'modal-mask' + (opts.maskClass ? ' ' + opts.maskClass : ''), onMousedown: function (e) { if (e.target === mask) instance.close(); } }, [root]);
     var instance = {
       root: root, mask: mask, body: body, footer: footer, title: titleNode,
       setTitle: function (t) { titleNode.textContent = t; },

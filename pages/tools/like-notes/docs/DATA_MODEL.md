@@ -296,3 +296,23 @@ IndexedDB `kv` 仓库中 `settings` 的默认值（`js/app.js:18-28`）：
 - 压缩方式优先 `deflate-raw`（method 8），不支持时用 STORE（method 0）；解压支持两者，遇到其他方式报错。
 - 导入到目标文件夹时，把 `manifest.root` 前缀替换为目标路径，并按新旧目录深度重写 Markdown 图片相对链接；无 manifest 的纯 `.md` ZIP 也会按相对路径导入。
 - 同名文档先在弹窗中让用户逐项选择“覆盖 / 跳过”，未列出的直接导入。
+
+## 13. 二维码同步载荷
+
+「设置 → GitHub → 二维码同步」里的二维码文本由 `js/features/qr-sync.js` 生成（`App.Features.QrSync.encodePayload`），格式：
+
+```text
+LQ1.<base64url(nonce[12] + ciphertext)>
+```
+
+- `nonce`：12 字节随机数，每次生成都不同。
+- `ciphertext`：明文与 SHA-256 计数器模式密钥流异或的结果；密钥为内置常量字符串的 SHA-256（`'like-notes-qr-sync:v1'`）。
+- 明文：`LN1` + JSON：
+
+```js
+{ token: 'ghp_xxx', owner: 'alice', repo: 'notes', branch: 'main', rootDir: 'docs' }
+```
+
+- `branch` 缺失时默认 `main`，`rootDir` 缺失时默认 `docs`；`token` / `owner` / `repo` 缺失视为非法载荷。
+- 这是**混淆式**保护（防止二维码被普通扫码器直接读出 token），不是强加密；能运行本应用的人都能解码，因此仍应避免把二维码截图公开分享。导入时一律以 `remember: true` 写入绑定，即 token 会持久化到 IndexedDB。
+- 摄像头实时扫码需要安全上下文（`https://` 或 `localhost`）；`file://`、局域网 `http://` 或无摄像头时，扫码弹窗回退到「从相册选择 / 拍照」的图片识别路径。
