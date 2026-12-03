@@ -5,7 +5,7 @@
 
 /* ---------- 顶栏 ---------- */
 .topbar {
-  display: flex; align-items: center; gap: 14px; padding: 0 16px;
+  display: flex; align-items: center; gap: 14px; padding: 0 16px; min-width: 0;
   background: var(--panel); border-bottom: 1px solid var(--border);
   box-shadow: var(--shadow-sm); z-index: 10;
 }
@@ -229,12 +229,18 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 .outline-item.lv4, .outline-item.lv5, .outline-item.lv6 { padding-left: 40px; }
 
 /* 状态栏 */
+/* 状态栏：始终单行，放不下时优先省略而非换行/裁切 */
 .statusbar {
   display: flex; align-items: center; gap: 16px; padding: 0 14px;
   background: var(--panel-2); border-top: 1px solid var(--border);
   font-size: 11px; color: var(--text-2);
+  white-space: nowrap; overflow: hidden;
 }
-.statusbar .spacer { flex: 1; }
+.statusbar > span:not(.spacer) {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.statusbar > button { flex: none; }
+.statusbar .spacer { flex: 1; min-width: 0; }
 .log-toggle { border: none; background: transparent; color: var(--text-2); font-size: 11px; padding: 3px 7px; border-radius: var(--radius-sm); }
 .log-toggle:hover { background: var(--panel-3); color: var(--text); }
 .log-panel {
@@ -286,10 +292,12 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   .panes.source-only .pane-preview, .panes.preview-only .pane-source { display: none; }
   .doc-header { padding: 12px 14px; }
   .doc-title-input { font-size: 18px; }
-  .editor-toolbar { overflow-x: auto; gap: 8px; }
+  .editor-toolbar { overflow-x: auto; gap: 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .editor-toolbar::-webkit-scrollbar { display: none; }
   .repo-badge { max-width: 150px; }
   .brand-tagline { display: none; }
   .brand { min-height: 40px; padding: 6px 8px; margin: -6px -8px; }
+  .log-panel { left: 0; }
 }
 @media (max-width: 620px) {
   /* 小屏顶栏：让出空间给右侧按钮的图标+短文案，而不是整块隐藏 */
@@ -303,6 +311,41 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   .topbar-actions .btn { gap: 4px; padding: 5px 8px; font-size: 11px; }
   .topbar-actions .icon, .topbar-actions .icon svg { width: 14px; height: 14px; }
   .topbar-icon { width: 30px; height: 30px; padding: 0; }
+}
+
+/* 更窄的手机：继续收紧横向间距，保证顶栏/状态栏/头部都不折行不裁切 */
+@media (max-width: 480px) {
+  .topbar { gap: 5px; }
+  .repo-badge { max-width: 72px; }
+  .topbar-actions { gap: 3px; }
+  .topbar-actions .btn { padding: 5px 7px; }
+  .topbar-icon { width: 28px; height: 28px; }
+  .statusbar { gap: 10px; padding: 0 10px; }
+  #statusUpdated, #rateStatus { display: none; }
+  .doc-tab { min-width: 104px; padding: 0 10px; }
+  .doc-tags-input { min-width: 0; flex: 0 1 140px; }
+  .editor-head-row { flex-wrap: wrap; }
+  .doc-title-block { flex: 1 1 100%; }
+  .editor-view-switch { flex: none; margin-left: auto; }
+}
+
+@media (max-width: 400px) {
+  /* 仓库徽标只剩状态圆点，文字用 title/aria-label 保留可读性 */
+  .repo-badge {
+    width: 22px; height: 22px; flex: none; padding: 0; font-size: 0; line-height: 0;
+    overflow: hidden; text-overflow: clip;
+  }
+  .repo-badge::before { left: 50%; transform: translate(-50%, -50%); }
+  .topbar-actions .btn { padding: 5px 6px; font-size: 11px; }
+  .topbar-actions .btn .icon, .topbar-actions .btn .icon svg { width: 13px; height: 13px; }
+  .statusbar { gap: 8px; padding: 0 8px; font-size: 10px; }
+  .log-toggle { padding: 2px 5px; font-size: 10px; }
+  .mobile-segment { gap: 4px; padding: 6px 8px; }
+  .mobile-segment button { min-height: 36px; padding: 0 8px; font-size: 12px; }
+  .editor-view-switch .seg { padding: 5px 8px; font-size: 11px; }
+  .doc-header { padding: 10px 12px; }
+  .doc-title-input { font-size: 17px; }
+  .doc-tags-wrap { flex-wrap: wrap; width: 100%; }
 }
 
 /* ---------- 交互动效：布局尺寸不变，只过渡颜色/阴影/透明度/位移 ---------- */

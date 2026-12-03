@@ -1769,6 +1769,9 @@
       ? state.binding.owner + '/' + state.binding.repo + ' @ ' + (state.binding.branch || 'main')
       : t('header.localMode');
     dom.repoBadge.classList.toggle('badge-ok', !!bound);
+    // 极窄屏下徽标只显示状态圆点，靠 title/aria-label 保留完整信息
+    dom.repoBadge.title = dom.repoBadge.textContent;
+    dom.repoBadge.setAttribute('aria-label', dom.repoBadge.textContent);
     var offlineButton = dom.offlineBtn;
     if (offlineButton) offlineButton.classList.toggle('btn-danger', state.offline);
     if (offlineButton) {

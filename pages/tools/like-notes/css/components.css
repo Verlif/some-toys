@@ -350,3 +350,32 @@
   .modal-settings .qr-sync { gap: 12px; }
   .modal-settings .qr-canvas { width: 168px; height: 168px; }
 }
+
+/* 窄屏：弹窗底部操作区允许换行，说明文字省略，不挤成两行或溢出 */
+@media (max-width: 480px) {
+  .modal-footer, .modal-settings .modal-footer { flex-wrap: wrap; row-gap: 8px; }
+  .settings-footer-state {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .settings-footer-actions { margin-left: auto; }
+  .github-actions, .github-selection, .field-row { flex-wrap: wrap; }
+  .qr-confirm-row { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .qr-confirm-value { text-align: left; }
+  .conflict-actions { flex-wrap: wrap; }
+}
+
+@media (max-width: 400px) {
+  .modal-mask { padding: 10px; }
+  .modal { max-height: calc(100vh - 20px); }
+  .modal-header { padding: 12px 14px; }
+  .modal-body { padding: 14px; }
+  .modal-footer { padding: 10px 14px; }
+  .modal-settings .modal-header { padding: 10px 12px; }
+  .modal-settings .modal-footer { flex-direction: column; align-items: stretch; padding: 10px 12px; }
+  .settings-footer-state { width: 100%; font-size: 11px; }
+  .settings-footer-actions { width: 100%; justify-content: flex-end; }
+  .modal-settings .tab { padding: 8px 10px; font-size: 12px; }
+  .modal-settings .tab-body { padding: 12px 12px 16px; }
+  .modal-settings .qr-canvas { width: 148px; height: 148px; }
+  .conflict-code { font-size: 11px; }
+}
