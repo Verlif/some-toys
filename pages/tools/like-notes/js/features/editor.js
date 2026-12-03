@@ -130,6 +130,10 @@
     ]);
 
     var lineNumbers = el('div', { class: 'line-numbers' });
+    // 隐藏测量层：用与 textarea 相同的字体/宽度排版，量出每个逻辑行实际占用的视觉行数。
+    // 软换行时一个逻辑行可能占多行，行号要按这些高度逐行排布才能对齐。
+    var lineMeasure = el('div', { class: 'line-measure' });
+    lineMeasure.setAttribute('aria-hidden', 'true');
     var textarea = el('textarea', {
       spellcheck: false, placeholder: ctx.t('editor.placeholder'),
       onInput: function () { if (applyingEdit) return; ctx.onEditorInput(); updateLineNumbers(); renderPreview(); },
@@ -207,8 +211,16 @@
       { value: 'split', label: ctx.t('settings.editor.split'), i18n: 'settings.editor.split', icon: 'columns' },
       { value: 'preview', label: ctx.t('settings.editor.preview'), i18n: 'settings.editor.preview', icon: 'eye' }
     ], mode, function (value) { setMode(value); ctx.setSetting('defaultMode', value); });
+    var wrapToggle = withI18n(UI.iconButton('wrap', {
+      title: ctx.t('editor.wrapOn'),
+      onClick: toggleWordWrap
+    }), 'editor.wrapOn');
+    wrapToggle.classList.add('editor-wrap-toggle');
+    wrapToggle.setAttribute('aria-pressed', 'true');
+    wrapToggle.setAttribute('aria-label', ctx.t('editor.wrapOn'));
     var header = el('div', { class: 'doc-header editor-head-row' }, [
       titleBlock,
+      wrapToggle,
       el('div', { class: 'editor-view-switch' }, [modeSwitch])
     ]);
 
@@ -224,7 +236,7 @@
     var empty = UI.empty('file', ctx.t('editor.untitled'), UI.button({
       label: ctx.t('explorer.newDoc'), variant: 'primary', onClick: function () { ctx.createDoc(''); }
     }));
-    var root = el('div', { class: 'editor-shell' }, [empty, header, conflictBar, toolbar, panes]);
+    var root = el('div', { class: 'editor-shell' }, [empty, header, conflictBar, toolbar, panes, lineMeasure]);
     header.hidden = true;
     root.querySelector('.doc-title-input').hidden = true;
     tagsWrap.hidden = true;
@@ -288,12 +300,136 @@
       return bar;
     }
 
-    function updateLineNumbers() {
-      var count = textarea.value.split('\n').length;
-      var text = '';
-      for (var i = 1; i <= count; i++) text += i + '\n';
-      lineNumbers.textContent = text;
+    function isWordWrapOn() {
+      return ctx.settings.wordWrap !== false && textarea.wrap !== 'off' &&
+        !root.classList.contains('no-word-wrap');
     }
+
+    function currentLineHeight() {
+      var cs = window.getComputedStyle(textarea);
+      var lh = parseFloat(cs.lineHeight);
+      if (!lh || isNaN(lh)) lh = (parseFloat(cs.fontSize) || 14) * 1.75;
+      return lh;
+    }
+
+    // 同步测量层的排版参数，保证与 textarea 的可用文本宽度一致
+    function applyMeasureStyle() {
+      var cs = window.getComputedStyle(textarea);
+      var paddingLeft = parseFloat(cs.paddingLeft) || 0;
+      var paddingRight = parseFloat(cs.paddingRight) || 0;
+      var style = lineMeasure.style;
+      style.width = Math.max(40, Math.round(textarea.clientWidth - paddingLeft - paddingRight)) + 'px';
+      style.fontFamily = cs.fontFamily;
+      style.fontSize = cs.fontSize;
+      style.fontWeight = cs.fontWeight;
+      style.fontStyle = cs.fontStyle;
+      style.letterSpacing = cs.letterSpacing;
+      style.lineHeight = cs.lineHeight;
+      style.tabSize = String(ctx.settings.tabSize || 2);
+    }
+
+    // 返回每个逻辑行占用的视觉行数
+    function measureRows(lines) {
+      applyMeasureStyle();
+      var count = lines.length;
+      var children = lineMeasure.children;
+      while (children.length > count) lineMeasure.removeChild(lineMeasure.lastChild);
+      while (children.length < count) lineMeasure.appendChild(document.createElement('div'));
+      for (var i = 0; i < count; i++) {
+        // 空行也需要一个行盒；零宽空格可让空行保持一行高度
+        children[i].textContent = lines[i] === '' ? '\u200b' : lines[i];
+      }
+      var lh = currentLineHeight();
+      var rows = new Array(count);
+      for (var j = 0; j < count; j++) {
+        var height = children[j].getBoundingClientRect().height || lh;
+        rows[j] = Math.max(1, Math.round(height / lh - 0.001));
+      }
+      return rows;
+    }
+
+    function renderLineNumbers(rows, lineHeight) {
+      var count = rows.length;
+      var nodes = lineNumbers.children;
+      while (nodes.length > count) lineNumbers.removeChild(lineNumbers.lastChild);
+      while (nodes.length < count) {
+        var item = document.createElement('div');
+        item.className = 'line-number';
+        lineNumbers.appendChild(item);
+      }
+      for (var i = 0; i < count; i++) {
+        var node = nodes[i];
+        node.textContent = String(i + 1);
+        node.style.height = (rows[i] * lineHeight) + 'px';
+      }
+      // 行号列与编辑区的顶部内边距保持一致，首行数字才对得齐
+      var cs = window.getComputedStyle(textarea);
+      lineNumbers.style.paddingTop = (parseFloat(cs.paddingTop) || 16) + 'px';
+      lineNumbers.style.lineHeight = lineHeight + 'px';
+    }
+
+    function updateLineNumbers() {
+      if (!active) return;
+      var lines = textarea.value.split('\n');
+      var lineHeight = currentLineHeight();
+      var rows;
+      if (isWordWrapOn()) {
+        rows = measureRows(lines);
+      } else {
+        // 关闭折行时每个逻辑行恰好一行，可以跳过测量
+        rows = new Array(lines.length);
+        for (var i = 0; i < lines.length; i++) rows[i] = 1;
+      }
+      renderLineNumbers(rows, lineHeight);
+      lineNumbers.scrollTop = textarea.scrollTop;
+    }
+
+    // 布局变化后的重排（设置、窗口缩放、视图切换等），限制在下一帧
+    var lineNumbersPending = false;
+    function refreshLineNumbers() {
+      if (lineNumbersPending) return;
+      lineNumbersPending = true;
+      var run = function () {
+        lineNumbersPending = false;
+        updateLineNumbers();
+        refreshWrapToggle();
+      };
+      if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+      else setTimeout(run, 16);
+    }
+
+    function refreshWrapToggle() {
+      var on = isWordWrapOn();
+      var key = on ? 'editor.wrapOn' : 'editor.wrapOff';
+      wrapToggle.setAttribute('data-i18n-title', key);
+      wrapToggle.title = ctx.t(key);
+      wrapToggle.setAttribute('aria-label', ctx.t(key));
+      wrapToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+      wrapToggle.classList.toggle('active', on);
+    }
+
+    function toggleWordWrap() {
+      // 与设置 → 编辑器里的「自动换行」共用同一个设置项
+      ctx.setSetting('wordWrap', !isWordWrapOn());
+      // 期望「点一下立刻生效」：同步重排一次（applySettings 里的下一帧重排仍会兜底）
+      updateLineNumbers();
+      refreshWrapToggle();
+    }
+
+    // 尺寸变化时重新分行：文本宽度变了，折行位置和行号高度都会变
+    var lineNumbersTimer = null;
+    function scheduleLineNumbers() {
+      if (lineNumbersTimer) return;
+      lineNumbersTimer = setTimeout(function () {
+        lineNumbersTimer = null;
+        updateLineNumbers();
+      }, 80);
+    }
+    if (window.ResizeObserver) {
+      try { new window.ResizeObserver(scheduleLineNumbers).observe(textarea); } catch (err) { /* 忽略 */ }
+    }
+    window.addEventListener('resize', scheduleLineNumbers);
+    refreshWrapToggle();
 
     function setMode(value) {
       // 窄屏不允许分栏：即使设置里存的是 split，也只落到源码
@@ -306,6 +442,8 @@
       });
       // 大纲来自正文 Markdown，纯源码模式同样需要生成与刷新
       renderPreview();
+      // 视图切换会改变源码区宽度（分栏/单栏），折行结果与行号高度需要重算
+      refreshLineNumbers();
     }
 
     function open(doc) {
@@ -537,8 +675,16 @@
       for (var i = 0; i < line; i++) pos += lines[i].length + 1;
       textarea.focus();
       textarea.setSelectionRange(pos, pos + lines[line].length);
-      var lineHeight = parseFloat((window.getComputedStyle && getComputedStyle(textarea).lineHeight) || '') || 24;
-      textarea.scrollTop = Math.max(0, line * lineHeight - textarea.clientHeight / 2);
+      // 折行开启时按视觉行数累计偏移，否则直接按行高计算
+      var lineHeight = currentLineHeight();
+      var offset = 0;
+      if (isWordWrapOn()) {
+        var rows = measureRows(lines);
+        for (var k = 0; k < line && k < rows.length; k++) offset += rows[k] * lineHeight;
+      } else {
+        offset = line * lineHeight;
+      }
+      textarea.scrollTop = Math.max(0, offset - textarea.clientHeight / 2);
       lineNumbers.scrollTop = textarea.scrollTop;
       syncOutlineFromSource();
     }
@@ -589,6 +735,7 @@
       insertText: insertText,
       focus: function () { textarea.focus(); },
       renderPreview: renderPreview,
+      refreshLineNumbers: refreshLineNumbers,
       setConflict: setConflict,
       updateDirty: updateDirty,
       clearAssetCache: clearAssetCache,

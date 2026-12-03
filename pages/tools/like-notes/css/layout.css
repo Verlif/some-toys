@@ -163,6 +163,8 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 .doc-title-block { flex: 1; min-width: 0; }
 .editor-view-switch { flex: none; background: var(--panel-2); border: 1px solid var(--border); }
 .editor-view-switch .seg { padding: 6px 11px; }
+/* 自动折行开关：放在标题区右侧、视图切换左边，移动端也始终可见 */
+.editor-wrap-toggle { flex: none; }
 .editor-toolbar {
   display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; overflow-x: auto;
   padding: 6px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
@@ -171,6 +173,9 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 /* 工具栏按内容自然宽度排布，放不下时由父级横向滚动，绝不换行 */
 .editor-toolbar .toolbar { flex: 1 0 auto; min-width: 0; }
 .editor-actions { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+/* 开关型按钮（如自动折行）用按下态表示当前是否开启 */
+.editor-wrap-toggle[aria-pressed="true"],
+.editor-toolbar .editor-actions .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 
 .panes { display: flex; flex: 1; min-height: 0; }
 .pane { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
@@ -188,6 +193,14 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   background: var(--panel-2); border-right: 1px solid var(--border);
   color: var(--muted); font-family: var(--font-mono);
   font-size: var(--editor-font-size, 14px); line-height: 1.75;
+}
+/* 每个逻辑行一个条目，高度 = 视觉行数 × 行高；软折行时行号才不会错位 */
+.line-number { display: block; overflow: hidden; }
+/* 隐藏测量层：复制 textarea 的字体与可用宽度，只用来量每个逻辑行占几行 */
+.line-measure {
+  position: absolute; left: -99999px; top: 0; visibility: hidden; pointer-events: none;
+  margin: 0; padding: 0; border: 0; box-sizing: border-box;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
 }
 .pane-source textarea {
   flex: 1; width: 100%; resize: none; border: none; outline: none; padding: 16px 20px;
@@ -343,6 +356,7 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   .doc-tags-input { flex: 0 0 auto; width: 96px; max-width: 96px; font-size: 11px; padding: 2px 9px; }
   .tag-chip { font-size: 10px; padding: 1px 3px 1px 8px; }
   .editor-view-switch { order: 3; margin-left: 0; }
+  .editor-wrap-toggle { order: 3; margin-left: auto; }
   .doc-header { padding: 8px 12px; }
   .tabbar { min-height: 36px; }
   .editor-toolbar { padding: 4px 10px; }

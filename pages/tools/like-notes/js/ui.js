@@ -28,6 +28,7 @@
     eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/>',
     columns: '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16"/>',
     list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+    wrap: '<path d="M4 5h16M4 12h12a3 3 0 0 1 0 6H9"/><path d="M12 15l-3 3 3 3"/><path d="M4 19h4"/>',
     terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>',
     check: '<path d="M4 12l5 5L20 6"/>',
     branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 3-6 8"/>',

@@ -191,6 +191,8 @@
       editor.textarea.wrap = state.settings.wordWrap === false ? 'off' : 'soft';
       editor.root.classList.toggle('no-line-numbers', state.settings.lineNumbers === false);
       editor.root.classList.toggle('no-word-wrap', state.settings.wordWrap === false);
+      // 折行/字体/字号/行号显示变化后，行号列需要按新的排版重新测量
+      if (editor.refreshLineNumbers) editor.refreshLineNumbers();
       var toolbar = editor.root.querySelector('.editor-toolbar');
       if (toolbar) toolbar.style.display = state.settings.showToolbar === false ? 'none' : '';
     }
@@ -2158,6 +2160,8 @@
       renderTabs();
       updateHeader();
       if (editor) editor.renderPreview();
+      // 折行开关的提示文案随语言切换刷新
+      if (editor && editor.refreshLineNumbers) editor.refreshLineNumbers();
     });
 
     document.getElementById('logToggle').addEventListener('click', function () {

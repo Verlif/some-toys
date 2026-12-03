@@ -251,13 +251,15 @@ App.Features.Explorer.create(ctx, mount) // -> { root, refresh(), focusSearch(),
 App.Features.Editor.create(ctx, { editor, outline })
 // -> {
 //   root, open(doc), clear(), getDraft(), setMode(mode), mode(),
-//   insertText(text, start?, end?), focus(), renderPreview(),
+//   insertText(text, start?, end?), focus(), renderPreview(), refreshLineNumbers(),
 //   setConflict(doc), updateDirty(), clearAssetCache(),
 //   textarea, titleInput, tagsInput
 // }
 ```
 
 `mode` 取 `source` / `split` / `preview`。预览会调用 `Markdown.render`，并把 assets 相对链接替换为 `ctx.getAssetDataUrl()` 的 dataURL。
+
+`refreshLineNumbers()` 重新测量每个逻辑行在软折行下占用的视觉行数并重排行号列；折行开关（`wordWrap`）、字体/字号、视图切换或容器尺寸变化后都应调用它。
 
 ### 6.4 Images
 
