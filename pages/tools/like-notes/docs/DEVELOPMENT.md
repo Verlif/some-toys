@@ -32,16 +32,22 @@ python -m http.server 8000
 ### 2.3 绑定 GitHub
 
 1. 打开顶栏/活动栏中的设置入口 → **GitHub** 标签。
-2. 填写具备 `repo` 权限的 Personal Access Token（PAT）。
+2. 填写 Fine-grained Personal Access Token（PAT）。
 3. 输入 token 后会自动加载仓库列表；选择仓库后加载分支列表。
 4. 设置根目录（默认 `docs`），点击绑定。
 
 PAT 只在勾选“记住令牌”时持久化到 IndexedDB `kv` 的 `binding`；否则只保留在当前会话内存中。
 
-需要的 PAT 权限：
+令牌类型提示：输入或粘贴令牌后，`js/features/settings.js` 的 `classifyToken()` 按前缀判定类型（`github_pat_` → fine-grained，`ghp_` → 经典，其余 → 无法识别；少于 20 字符不判定，避免边输边报）。判定结果做两件事：
 
-- 私有仓库：`repo`（Full control of private repositories）
-- 公开仓库：`public_repo` 通常足够
+- 输入框下方常驻一条 `.token-status` 状态条（`renderTokenStatus()`），文案走 `settings.github.tokenStatus.{fine|classic|other}`。
+- 粘贴（`paste`）或离开输入框（`blur`）时弹 `showTokenNotice(kind)` 说明框；同一个令牌值只弹一次（`notifiedToken` 记录，初始值为已保存的 token）。焦点只是在设置面板内移动、或面板已关闭时不弹。fine-grained 的弹窗只有「确定」，经典/其他类型额外提供「权限说明」按钮，先关闭提示再打开 `showTokenHelp()`。
+
+需要的 PAT 权限（推荐 Fine-grained）：
+
+- Repository access：Only select repositories，只勾选本知识库使用的仓库
+- Repository permissions：`Contents: Read and write`（`Metadata` 自动附带，无法关闭）
+- 经典 PAT 需 `repo`（私有仓库）或 `public_repo`（公开仓库），但不建议使用，无法把权限限定到单个仓库
 - 企业级实例需要改 `js/github-docs.js` 中的 `API_ROOT`
 
 ## 3. 目录结构

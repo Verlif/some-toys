@@ -237,6 +237,8 @@ App.Features.Settings.create(ctx) // -> { open() }
 
 四个标签：`general` / `github` / `editor` / `about`。GitHub 标签负责 PAT 输入、仓库/分支加载、`UI.busy` 蒙层与绑定，并提供「二维码同步」区：把 `{token, owner, repo, branch, rootDir}` 加密成二维码，或调用摄像头/相册识别二维码导入绑定。二维码按**已生效绑定**生成；处于「更换」编辑态时禁用并提示先绑定。导入后会先走 `ctx.prepareBinding()` 确认本地数据处理方式，再自动拉取一次。
 
+令牌类型提示：`classifyToken(value)` 按前缀判定 `fine`（`github_pat_`）/ `classic`（`ghp_`）/ `other`，少于 20 字符返回空串不判定。`renderTokenStatus()` 把结果写进输入框下方的 `.token-status` 状态条；`showTokenNotice(kind)` 在粘贴或失焦时弹说明框（同一令牌值只弹一次）。说明框用 `maskClass: 'modal-mask-notice'`（`z-index: 500`），保证不被粘贴后触发的 `.busy-mask`（`z-index: 400`）遮住；经典/其他类型带「权限说明」按钮，点击后先关提示再打开 `showTokenHelp()`。
+
 ### 6.2 Explorer
 
 ```js

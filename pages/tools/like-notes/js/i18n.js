@@ -138,6 +138,34 @@
         '- 429 / 速率限制：本应用会自动排队并退避，等待片刻再重试即可。\n' +
         '- 找不到仓库：确认 Resource owner 与仓库选择正确、令牌未过期；也可点击刷新重新拉取仓库列表。',
       'settings.sync.maxFetch': '单次同步最多拉取文档数',
+      'settings.github.tokenStatus.fine': '已识别为 Fine-grained PAT：请确认它只授权给本知识库使用的仓库。',
+      'settings.github.tokenStatus.classic': '这是经典令牌（Classic token），建议更换为 Fine-grained PAT。',
+      'settings.github.tokenStatus.other': '无法识别令牌类型，请确认使用的是 Fine-grained PAT。',
+      'settings.github.notice.fine.title': '请确认令牌的仓库权限',
+      'settings.github.notice.fine.lead': '检测到 Fine-grained personal access token。请先确认下面两点，再继续使用。',
+      'settings.github.notice.fine.body': '## 仓库范围\n' +
+        '- Repository access 必须是 Only select repositories，并且只勾选本知识库使用的仓库。\n' +
+        '- 不要选择 All repositories，否则令牌可以读写你账号下的全部仓库。\n' +
+        '## 权限范围\n' +
+        '- Repository permissions 只保留 Contents: Read and write；Metadata 为自动附带，无法关闭。\n' +
+        '- Actions、Administration、Secrets、Workflows、Packages 等权限应全部为 No access。',
+      'settings.github.notice.classic.title': '建议改用 Fine-grained PAT',
+      'settings.github.notice.classic.lead': '检测到经典令牌（Classic token）。经典令牌无法限定单个仓库，权限范围通常是账号级别的，风险更高。',
+      'settings.github.notice.classic.body': '## 为什么建议更换\n' +
+        '- 经典令牌的权限按账号授权，一旦泄露，影响的是你名下的所有仓库。\n' +
+        '- Fine-grained PAT 可以把访问范围限制到指定仓库，并把权限收敛到 Contents。\n' +
+        '## 更换步骤\n' +
+        '- 打开 GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens。\n' +
+        '- 新建令牌，Repository access 选 Only select repositories 并勾选本知识库的仓库。\n' +
+        '- 在 Repository permissions 中把 Contents 设为 Read and write，其余保持 No access。\n' +
+        '- 生成后粘贴到这里的访问令牌输入框，并删除旧的经典令牌。',
+      'settings.github.notice.other.title': '无法识别令牌类型',
+      'settings.github.notice.other.lead': '这段内容既不是 Fine-grained PAT，也不是经典令牌。请确认复制的是完整的令牌字符串。',
+      'settings.github.notice.other.body': '## 正确的令牌格式\n' +
+        '- Fine-grained PAT 以 github_pat_ 开头。\n' +
+        '- 经典令牌以 ghp_ 开头，OAuth / App 令牌为 gho_、ghu_、ghs_、ghr_，这些都不适合本应用。\n' +
+        '## 建议\n' +
+        '- 回到 GitHub 重新生成一个 Fine-grained PAT，并确认复制时没有漏掉开头或结尾的字符。',
       'settings.sync.info': '同步优先使用本地缓存；只有 blob sha 变化的文件才会下载，条件请求返回 304 时不消耗配额。',
       'settings.about.title': '关于本工具',
       'settings.about.body': '纯前端文档知识库：多文档 Markdown、目录与标签、图片、版本历史、冲突处理与离线缓存。数据来自 GitHub 仓库，无需后端。',
@@ -456,6 +484,34 @@
         '- 429 / rate limit: this app queues requests and backs off automatically; wait a moment and retry.\n' +
         '- Repository not found: verify Resource owner and repository selection and that the token is valid; click refresh to reload the repository list.',
       'settings.sync.maxFetch': 'Max documents fetched per sync',
+      'settings.github.tokenStatus.fine': 'Detected a fine-grained PAT. Make sure it is scoped to this repository only.',
+      'settings.github.tokenStatus.classic': 'This is a classic token. Switch to a fine-grained PAT.',
+      'settings.github.tokenStatus.other': 'Unrecognized token type. Use a fine-grained PAT.',
+      'settings.github.notice.fine.title': 'Confirm the token scope',
+      'settings.github.notice.fine.lead': 'A fine-grained personal access token was detected. Check the two points below before continuing.',
+      'settings.github.notice.fine.body': '## Repository access\n' +
+        '- Repository access must be Only select repositories, with just the repository used by this knowledge base ticked.\n' +
+        '- Do not choose All repositories; that would let the token read and write every repository you own.\n' +
+        '## Permissions\n' +
+        '- Keep only Contents: Read and write under Repository permissions. Metadata is attached automatically and cannot be disabled.\n' +
+        '- Actions, Administration, Secrets, Workflows and Packages must all stay at No access.',
+      'settings.github.notice.classic.title': 'Switch to a fine-grained PAT',
+      'settings.github.notice.classic.lead': 'A classic token was detected. Classic tokens cannot be limited to a single repository and usually carry account-wide scopes, so the risk is higher.',
+      'settings.github.notice.classic.body': '## Why switch\n' +
+        '- Classic tokens grant account-level scopes: if leaked, every repository you own is exposed.\n' +
+        '- A fine-grained PAT can be limited to one repository with only the Contents scope.\n' +
+        '## How to switch\n' +
+        '- Open GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens.\n' +
+        '- Create a token, choose Only select repositories under Repository access and tick this knowledge base repository.\n' +
+        '- Set Contents to Read and write under Repository permissions and leave the rest at No access.\n' +
+        '- Paste the new token into the field here and delete the old classic token.',
+      'settings.github.notice.other.title': 'Unrecognized token',
+      'settings.github.notice.other.lead': 'This value is neither a fine-grained PAT nor a classic token. Make sure you copied the complete token string.',
+      'settings.github.notice.other.body': '## Expected formats\n' +
+        '- Fine-grained PATs start with github_pat_.\n' +
+        '- Classic tokens start with ghp_; OAuth and App tokens start with gho_, ghu_, ghs_ or ghr_ and are not suitable for this app.\n' +
+        '## Recommendation\n' +
+        '- Generate a new fine-grained PAT on GitHub and check that no leading or trailing characters were lost when copying.',
       'settings.sync.info': 'Sync reads the local cache first. Only files whose blob sha changed are downloaded; a 304 conditional response costs no quota.',
       'settings.about.title': 'About',
       'settings.about.body': 'A static knowledge base: multi-document Markdown, folders and tags, images, version history, conflict handling and offline cache. Data lives in a GitHub repository — no backend required.',
@@ -774,6 +830,34 @@
         '- 429 / レート制限: 本アプリは自動的にキューとバックオフを行います。少し待ってから再試行してください。\n' +
         '- リポジトリが見つからない: Resource owner とリポジトリ選択、トークンの有効性を確認し、更新ボタンで一覧を再取得してください。',
       'settings.sync.maxFetch': '1 回の同期で取得する最大件数',
+      'settings.github.tokenStatus.fine': 'Fine-grained PAT を検出しました。このリポジトリだけに権限が絞られているか確認してください。',
+      'settings.github.tokenStatus.classic': 'クラシックトークンです。Fine-grained PAT への変更をおすすめします。',
+      'settings.github.tokenStatus.other': 'トークンの種類を判別できません。Fine-grained PAT を使用してください。',
+      'settings.github.notice.fine.title': 'トークンの権限を確認してください',
+      'settings.github.notice.fine.lead': 'Fine-grained personal access token を検出しました。続行する前に次の 2 点を確認してください。',
+      'settings.github.notice.fine.body': '## リポジトリの範囲\n' +
+        '- Repository access は Only select repositories を選び、このナレッジベースで使うリポジトリだけにチェックを入れてください。\n' +
+        '- All repositories を選ぶと、アカウント内のすべてのリポジトリを読み書きできるため選択しないでください。\n' +
+        '## 権限の範囲\n' +
+        '- Repository permissions では Contents: Read and write だけを残します。Metadata は自動で付与され、外せません。\n' +
+        '- Actions、Administration、Secrets、Workflows、Packages などはすべて No access にしてください。',
+      'settings.github.notice.classic.title': 'Fine-grained PAT への変更をおすすめします',
+      'settings.github.notice.classic.lead': 'クラシックトークンを検出しました。クラシックトークンは単一リポジトリに絞れず、権限がアカウント全体に及ぶためリスクが高くなります。',
+      'settings.github.notice.classic.body': '## 変更をおすすめする理由\n' +
+        '- クラシックトークンはアカウント単位の権限を持つため、漏えいすると所有するすべてのリポジトリに影響します。\n' +
+        '- Fine-grained PAT なら 1 つのリポジトリに絞り、Contents だけの権限にできます。\n' +
+        '## 変更手順\n' +
+        '- GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens を開きます。\n' +
+        '- 新規作成し、Repository access で Only select repositories を選んで本リポジトリにチェックを入れます。\n' +
+        '- Repository permissions で Contents を Read and write にし、他は No access のままにします。\n' +
+        '- 生成したトークンをここの入力欄に貼り付け、古いクラシックトークンを削除してください。',
+      'settings.github.notice.other.title': 'トークンの種類を判別できません',
+      'settings.github.notice.other.lead': 'この値は Fine-grained PAT でもクラシックトークンでもありません。トークン文字列を最後までコピーしたか確認してください。',
+      'settings.github.notice.other.body': '## 正しい形式\n' +
+        '- Fine-grained PAT は github_pat_ で始まります。\n' +
+        '- クラシックトークンは ghp_、OAuth / App トークンは gho_、ghu_、ghs_、ghr_ で始まり、本アプリには適しません。\n' +
+        '## おすすめ\n' +
+        '- GitHub で Fine-grained PAT を作り直し、コピー時に前後の文字が欠けていないか確認してください。',
       'settings.sync.info': '同期はローカルキャッシュを優先します。blob sha が変わったファイルだけをダウンロードし、304 レスポンスはクォータを消費しません。',
       'settings.about.title': 'このツールについて',
       'settings.about.body': '静的ドキュメント知識庫：複数 Markdown、フォルダとタグ、画像、履歴、競合処理、オフラインキャッシュ。データは GitHub リポジトリにあり、サーバーは不要です。',

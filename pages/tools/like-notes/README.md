@@ -29,7 +29,9 @@ python -m http.server 8000
 
 首次打开处于本地模式，不会发起任何 GitHub 请求。进入设置 → GitHub，填入 PAT，加载仓库与分支后绑定即可开始同步。
 
-PAT 权限：私有仓库需要 `repo`；公开仓库 `public_repo` 通常足够。勾选“记住令牌”才会把 token 持久化到 IndexedDB。
+PAT 权限：推荐 Fine-grained PAT，Repository access 选 Only select repositories 并只勾选本知识库的仓库，Repository permissions 给 `Contents: Read and write` 即可。勾选“记住令牌”才会把 token 持久化到 IndexedDB。
+
+令牌类型提示：输入或粘贴令牌后，输入框下方会常驻显示识别结果（Fine-grained PAT / 经典令牌 / 无法识别），并在粘贴或离开输入框时弹窗说明。Fine-grained PAT 会提醒确认它只授权给本知识库使用的仓库；经典令牌则提示更换为 Fine-grained PAT，并提供“权限说明”按钮查看最小权限配置。
 
 ## 开发文档
 

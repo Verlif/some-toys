@@ -201,10 +201,12 @@
         onInput: function (e) {
           ctx.binding.token = e.target.value.trim();
           if (!ctx.binding.token) {
+            notifiedToken = '';
             closeLists();
             if (repoListNode) repoListNode.innerHTML = '';
             if (branchListNode) branchListNode.innerHTML = '';
           }
+          renderTokenStatus();
           updateGithubEnabled();
           clearTimeout(tokenTimer);
           if (ctx.binding.token) {
@@ -216,6 +218,51 @@
           }
           refreshQr();
         }
+      });
+      // 令牌类型提示：输入框下方常驻一条状态，失焦/粘贴时再弹一次说明框
+      refs.tokenStatus = el('div', { class: 'token-status', hidden: true });
+      // 已提示过的令牌值：同一个值只弹一次，改内容后会重新提示。
+      // 初始化为已保存的 token，避免打开设置后失焦就把老令牌再提示一遍
+      var notifiedToken = String(ctx.binding.token || '').trim();
+      function classifyToken(value) {
+        var token = String(value || '').trim();
+        // 太短的输入多半是打字过程中的半截内容，不判定类型，避免边输边报
+        if (token.length < 20) return '';
+        if (/^github_pat_/i.test(token)) return 'fine';
+        if (/^ghp_/i.test(token)) return 'classic';
+        return 'other';
+      }
+      function renderTokenStatus() {
+        var kind = classifyToken(refs.token.value);
+        refs.tokenStatus.hidden = !kind;
+        refs.tokenStatus.className = 'token-status' + (kind ? ' token-status-' + kind : '');
+        if (kind) {
+          refs.tokenStatus.textContent = t('settings.github.tokenStatus.' + kind);
+          refs.tokenStatus.setAttribute('data-i18n', 'settings.github.tokenStatus.' + kind);
+        } else {
+          refs.tokenStatus.textContent = '';
+          refs.tokenStatus.removeAttribute('data-i18n');
+        }
+      }
+      function notifyTokenKind() {
+        var kind = classifyToken(refs.token.value);
+        if (!kind) return;
+        var value = refs.token.value.trim();
+        if (value === notifiedToken) return;
+        notifiedToken = value;
+        showTokenNotice(kind);
+      }
+      // 粘贴后等一拍再读，input 的 value 此时才更新为粘贴内容
+      refs.token.addEventListener('paste', function () { setTimeout(notifyTokenKind, 0); });
+      refs.token.addEventListener('blur', function () {
+        // 焦点只是移到设置面板内（如点“绑定”/“更换”按钮）时不弹窗，避免抢走这次点击；
+        // 设置面板已关闭（点“完成”/遮罩）时也不再补弹，否则会盖在编辑界面上
+        setTimeout(function () {
+          if (!dialog || !dialog.mask.parentNode) return;
+          var active = document.activeElement;
+          if (active && dialog.root.contains(active)) return;
+          notifyTokenKind();
+        }, 0);
       });
       refs.remember = el('input', { type: 'checkbox', checked: ctx.binding.remember !== false });
       refs.rootDir = UI.input({ value: ctx.binding.rootDir == null ? 'docs' : ctx.binding.rootDir });
@@ -631,16 +678,19 @@
           markSelected(refs.repoSearch, binding.owner + '/' + binding.repo);
           markSelected(refs.branchSearch, binding.branch);
           applyBindingLock();
+          renderTokenStatus();
           refreshQr();
         });
       }
 
       closeLists(); // 打开设置时两个下拉默认收起；只有聚焦/输入才展开
       applyBindingLock();
+      renderTokenStatus();
       refreshQr();
       return el('div', { class: 'settings-panel settings-panel-github' }, [
         section('settings.github.section.auth', [
           UI.field(t('settings.github.token'), refs.token, 'settings.github.token'),
+          refs.tokenStatus,
           refs.githubHint,
           rememberWrap,
           actions
@@ -805,6 +855,32 @@
       }, [UI.icon(iconName), text]);
     }
 
+    function showTokenNotice(kind) {
+      // 令牌类型提示：fine-grained 只需确认仓库范围；经典/其他令牌建议换成 PAT
+      var fine = kind === 'fine';
+      var body = el('div', { class: 'token-notice token-notice-' + kind }, [
+        el('p', { class: 'token-notice-lead', text: t('settings.github.notice.' + kind + '.lead') }),
+        buildHelpContent(t('settings.github.notice.' + kind + '.body'))
+      ]);
+      var actions = [];
+      if (fine) {
+        actions.push(UI.button({ label: t('common.confirm'), variant: 'primary', onClick: function () { d.close(); } }));
+      } else {
+        // 说明窗口与提示窗口同为弹窗，先关提示再打开说明，避免两层遮罩互相遮挡、Esc 一次关掉两个
+        actions.push(UI.button({
+          label: t('settings.github.tokenHelp'),
+          onClick: function () { d.close(); showTokenHelp(); }
+        }));
+        actions.push(UI.button({ label: t('common.confirm'), variant: 'primary', onClick: function () { d.close(); } }));
+      }
+      var d = UI.modal({
+        title: t('settings.github.notice.' + kind + '.title'), class: 'modal-help',
+        // 粘贴令牌会同时触发仓库列表请求，加载蒙层 z-index 400 会盖住普通弹窗
+        maskClass: 'modal-mask-notice',
+        content: body, actions: actions
+      });
+    }
+
     function showTokenHelp() {
       // 帮助窗口顶部提供可达的官方入口；链接文案与文档地址均走三语文案
       var links = el('div', { class: 'help-links' }, [
@@ -813,6 +889,8 @@
       ]);
       var d = UI.modal({
         title: t('settings.github.helpTitle'), class: 'modal-help',
+        // 可能从令牌提示框里打开，而粘贴令牌时仓库列表的加载蒙层也在显示，这里同样要压在上面
+        maskClass: 'modal-mask-notice',
         content: el('div', {}, [links, buildHelpContent(t('settings.github.helpBody'))]),
         actions: [UI.button({ label: t('common.close'), variant: 'primary', onClick: function () { d.close(); } })]
       });

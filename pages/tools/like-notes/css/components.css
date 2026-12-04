@@ -90,6 +90,25 @@
 .modal-footer { display: flex; flex: none; justify-content: flex-end; align-items: center; gap: 8px; padding: 13px 20px; border-top: 1px solid var(--border); background: var(--panel-2); }
 .modal-note { font-size: 12px; color: var(--text-2); white-space: pre-line; background: var(--panel-2); padding: 11px 13px; border-radius: var(--radius-sm); border: 1px solid var(--border); line-height: 1.65; }
 .modal-help { width: min(720px, 100%); }
+
+/* 令牌类型常驻提示：紧跟在访问令牌输入框下方 */
+.token-status {
+  padding: 8px 11px; border-radius: var(--radius-sm);
+  font-size: 12px; line-height: 1.6; border: 1px solid var(--border); background: var(--panel-2); color: var(--text-2);
+}
+/* 设置面板内部子元素间距由 .settings-section 的 gap 控制，这里抵消一部分让提示贴着输入框 */
+.settings-panel .token-status { margin: -6px 0 0; }
+.token-status-fine { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+.token-status-classic { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+.token-status-other { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+
+/* 令牌类型说明弹窗 */
+.token-notice { display: flex; flex-direction: column; gap: 14px; }
+.token-notice-lead { margin: 0; font-size: 13px; line-height: 1.7; color: var(--text); }
+.token-notice-classic .token-notice-lead { color: var(--warn); }
+.token-notice-other .token-notice-lead { color: var(--danger); }
+/* 粘贴令牌后可能同时触发仓库列表的加载蒙层（z-index 400），提示框必须盖在它上面 */
+.modal-mask-notice { z-index: 500; }
 .permission-help { display: flex; flex-direction: column; gap: 10px; font-size: 13px; line-height: 1.7; color: var(--text-2); }
 .permission-help .help-h { margin: 10px 0 0; font-size: 13px; font-weight: 700; color: var(--accent); }
 .permission-help .help-h:first-child { margin-top: 0; }
