@@ -43,7 +43,9 @@
     dirty: {},
     logs: [],
     timer: null,
-    autoSyncTimer: null
+    autoSyncTimer: null,
+    // 正文按需异步载入，用它丢弃过期的读取结果
+    openToken: 0
   };
 
   var dom = {};
@@ -330,34 +332,67 @@
     return bytes;
   }
 
+  // 资源二进制与元数据分开存：assets 表只留 mime/大小，字节进 assetBlobs，
+  // 目录树与启动流程都不必把图片内容读进内存。
   function saveAsset(path, dataUrl, mime) {
     if (!storage) return Promise.resolve();
+    var bytes = dataUrlToBytes(dataUrl);
+    return saveAssetBytes(path, bytes, mime || (String(dataUrl).match(/^data:([^;,]+)/) || [])[1]);
+  }
+
+  /** 直接以字节数组写入资源，省掉 dataUrl 编解码这一趟 */
+  function saveAssetBytes(path, bytes, mime) {
+    if (!storage) return Promise.resolve();
     var record = {
-      path: String(path), dataUrl: String(dataUrl),
-      mime: mime || (String(dataUrl).match(/^data:([^;,]+)/) || [])[1] || 'application/octet-stream',
-      bytes: dataUrlToBytes(dataUrl)
+      path: String(path),
+      mime: mime || mimeForPath(path),
+      size: bytes ? bytes.length : 0
     };
-    return storage.init().then(function () { return storage.put('assets', record.path, record); });
+    return storage.init().then(function () {
+      return Promise.all([
+        storage.put('assets', record.path, record),
+        storage.put('assetBlobs', record.path, { path: record.path, bytes: bytes })
+      ]);
+    });
+  }
+
+  /** 读取资源二进制；老记录若还带 dataUrl/bytes 就地兼容 */
+  function getAssetBytes(path) {
+    if (!storage) return Promise.resolve(null);
+    return storage.init().then(function () { return storage.get('assetBlobs', String(path)); })
+      .then(function (blob) {
+        if (blob && blob.bytes) return blob.bytes;
+        return storage.get('assets', String(path)).then(function (record) {
+          if (!record) return null;
+          if (record.bytes) return record.bytes;
+          if (record.dataUrl) return dataUrlToBytes(record.dataUrl);
+          return null;
+        });
+      }, function () { return null; });
   }
 
   function fetchAsset(path) {
     if (!client || state.offline) return Promise.resolve(null);
     return client.getBinary(path).then(function (file) {
       if (!file) return null;
-      if (storage) saveAsset(path, file.dataUrl, file && file.mime).catch(function () {});
-      return file.dataUrl;
+      var mime = file.mime || mimeForPath(path);
+      // 直接落库原始字节，避免再绕一趟 base64
+      if (storage && file.bytes) saveAssetBytes(path, file.bytes, mime).catch(function () {});
+      if (!file.bytes) return null;
+      return bytesToDataUrl(file.bytes, mime);
     }).catch(function () { return null; });
   }
 
   // 先查 IndexedDB 缓存，未命中再回源 GitHub 并缓存，离线也能查看已缓存图片
   function getAssetDataUrl(path) {
     if (!storage) return fetchAsset(path);
-    return storage.init().then(function () { return storage.get('assets', String(path)); })
-      .then(function (record) {
-        if (record && record.dataUrl) return record.dataUrl;
-        if (record && record.bytes) return bytesToDataUrl(record.bytes, record.mime);
-        return fetchAsset(path);
-      }, function () { return fetchAsset(path); });
+    return getAssetBytes(path).then(function (bytes) {
+      if (bytes) {
+        var record = findAsset(path);
+        return bytesToDataUrl(bytes, (record && record.mime) || mimeForPath(path));
+      }
+      return fetchAsset(path);
+    });
   }
 
   // ---------- 文件夹导出 / 导入（ZIP） ----------
@@ -405,6 +440,7 @@
     });
   }
 
+  /** 扫描文档正文里的图片链接；入参是 { path, body } 数组，正文由调用方按需取 */
   function referencedAssets(docs) {
     var found = {};
     docs.forEach(function (doc) {
@@ -462,33 +498,50 @@
     });
     if (!docs.length) { toast(t('transfer.empty'), 'warn'); return Promise.resolve(null); }
     var waiting = UI.busy(t('transfer.exporting'));
-    var assetPaths = referencedAssets(docs);
-    var entries = docs.map(function (doc) {
-      return {
-        name: doc.path,
-        data: DocsStore.serialize({
-          title: doc.title, tags: doc.tags, body: doc.body,
-          updatedAt: doc.updatedAt, deviceId: doc.deviceId
-        })
-      };
-    });
     var folderPaths = state.folders.filter(function (path) {
       return !folder || path.indexOf(folder + '/') === 0 || path === folder;
     });
     var assetRecords = {};
     var packedAssets = [];
 
-    return (storage ? storage.init().then(function () { return storage.getAll('assets'); }) : Promise.resolve([]))
-      .then(function (records) {
-        (records || []).forEach(function (record) { if (record && record.path) assetRecords[record.path] = record; });
-        assetPaths.forEach(function (path) {
-          var record = assetRecords[path];
-          if (!record) return;
-          var data = record.bytes || (record.dataUrl ? dataUrlToBytes(record.dataUrl) : null);
-          if (!data) return;
-          entries.push({ name: path, data: data });
-          packedAssets.push(path);
+    // 正文逐篇按需读盘：万级文档导出时不会一次性把全部正文塞进内存。
+    // 每读完一篇就顺手抽出它的图片引用，正文本身随即释放。
+    var assetPaths = [];
+    var seenAssets = {};
+    var entries = [];
+    return docs.reduce(function (chain, doc) {
+      return chain.then(function () {
+        return store.getBody(doc.path).then(function (body) {
+          referencedAssets([{ path: doc.path, body: body }]).forEach(function (path) {
+            if (seenAssets[path]) return;
+            seenAssets[path] = true;
+            assetPaths.push(path);
+          });
+          entries.push({
+            name: doc.path,
+            data: DocsStore.serialize({
+              title: doc.title, tags: doc.tags, body: body,
+              updatedAt: doc.updatedAt, deviceId: doc.deviceId
+            })
+          });
         });
+      });
+    }, Promise.resolve()).then(function () {
+      return (storage ? storage.init().then(function () { return storage.getAll('assets'); }) : Promise.resolve([]))
+        .then(function (records) {
+          (records || []).forEach(function (record) { if (record && record.path) assetRecords[record.path] = record; });
+          return assetPaths.reduce(function (chain, path) {
+            if (!assetRecords[path]) return chain;
+            return chain.then(function () {
+              return getAssetBytes(path).then(function (data) {
+                if (!data) return;
+                entries.push({ name: path, data: data });
+                packedAssets.push(path);
+              });
+            });
+          }, Promise.resolve());
+        });
+    }).then(function () {
         var manifest = {
           version: 1, type: 'docs-kb', root: folder,
           exportedAt: Date.now(),
@@ -589,16 +642,20 @@
         skipBtn = UI.button({ label: t('transfer.skip'), onClick: function () { choose('skip'); } });
         overwriteBtn = UI.button({ label: t('transfer.overwrite'), onClick: function () { choose('overwrite'); } });
         var local = item.local;
-        var localText = DocsStore.serialize({
-          title: local.title, tags: local.tags, body: local.body,
-          updatedAt: local.updatedAt, deviceId: local.deviceId
-        });
+        // 正文按需加载：先占位，读到后再填，避免冲突预览把全文拉进内存
+        var localPre = el('pre', { class: 'conflict-code', text: t('transfer.loading') });
+        store.getBody(item.to).then(function (body) {
+          localPre.textContent = DocsStore.serialize({
+            title: local.title, tags: local.tags, body: body,
+            updatedAt: local.updatedAt, deviceId: local.deviceId
+          }).slice(0, 1200);
+        }).catch(function () { localPre.textContent = ''; });
         list.appendChild(el('div', { class: 'conflict-item' }, [
           el('div', { class: 'conflict-item-head', text: item.to }),
           el('div', { class: 'conflict-columns' }, [
             el('div', { class: 'conflict-col' }, [
               el('div', { class: 'conflict-col-title', text: t('conflict.localVersion') }),
-              el('pre', { class: 'conflict-code', text: localText.slice(0, 1200) })
+              localPre
             ]),
             el('div', { class: 'conflict-col' }, [
               el('div', { class: 'conflict-col-title', text: t('transfer.incomingVersion') }),
@@ -643,13 +700,8 @@
     var writes = Promise.resolve();
     plan.assets.forEach(function (asset) {
       writes = writes.then(function () {
-        if (!storage) return;
-        return storage.init().then(function () {
-          return storage.put('assets', asset.to, {
-            path: asset.to, bytes: asset.bytes,
-            dataUrl: '', mime: mimeForPath(asset.to)
-          });
-        });
+        // 元数据进 assets、字节进 assetBlobs，与运行时写入保持一致
+        return saveAssetBytes(asset.to, asset.bytes, mimeForPath(asset.to));
       });
     });
     return writes.then(function () {
@@ -761,21 +813,21 @@
     return next();
   }
 
-  function readFileAsDataUrl(file) {
-    return new Promise(function (resolve, reject) {
-      var reader = new FileReader();
-      reader.onload = function () { resolve(String(reader.result)); };
-      reader.onerror = function () { reject(reader.error || new Error('read failed')); };
-      reader.readAsDataURL(file);
-    });
-  }
-
   function readFileAsText(file) {
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
       reader.onload = function () { resolve(String(reader.result)); };
       reader.onerror = function () { reject(reader.error || new Error('read failed')); };
       reader.readAsText(file);
+    });
+  }
+
+  function readFileAsBytes(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(new Uint8Array(reader.result)); };
+      reader.onerror = function () { reject(reader.error || new Error('read failed')); };
+      reader.readAsArrayBuffer(file);
     });
   }
 
@@ -825,10 +877,11 @@
             });
           });
         }
-        return readFileAsDataUrl(file).then(function (dataUrl) {
+        // 二进制直接按 ArrayBuffer 读，省掉 dataUrl 中转，大文件内存占用减半
+        return readFileAsBytes(file).then(function (bytes) {
           return uniqueAssetPath(dir, name).then(function (path) {
             var mime = file.type || mimeForPath(path);
-            return saveAsset(path, dataUrl, mime).then(function () { return queueAsset(path); });
+            return saveAssetBytes(path, bytes, mime).then(function () { return queueAsset(path); });
           });
         });
       });
@@ -850,7 +903,12 @@
     var doc = store.get(path);
     if (!doc) return;
     var name = String(path).split('/').pop() || t('editor.untitled');
-    downloadBlob(new Blob([DocsStore.serialize(doc)], { type: 'text/markdown;charset=utf-8' }), name);
+    store.getBody(path).then(function (body) {
+      downloadBlob(new Blob([DocsStore.serialize({
+        title: doc.title, tags: doc.tags, body: body,
+        updatedAt: doc.updatedAt, deviceId: doc.deviceId
+      })], { type: 'text/markdown;charset=utf-8' }), name);
+    });
   }
 
   function reloadAssets() {
@@ -871,8 +929,10 @@
     var record = findAsset(path);
     if (!record) return;
     var mime = record.mime || mimeForPath(path);
-    var bytes = record.dataUrl ? dataUrlToBytes(record.dataUrl).bytes : record.bytes;
-    downloadBlob(new Blob([bytes], { type: mime }), String(path).split('/').pop() || 'file');
+    getAssetBytes(path).then(function (bytes) {
+      if (!bytes) { toast(t('explorer.unsupportedPreview'), 'warn'); return; }
+      downloadBlob(new Blob([bytes], { type: mime }), String(path).split('/').pop() || 'file');
+    });
   }
 
   function deleteAsset(path) {
@@ -886,6 +946,7 @@
         chain = chain.then(function () {
           return Promise.all([
             storage.del('assets', path),
+            storage.del('assetBlobs', path),
             storage.del('assetPending', path)
           ]);
         });
@@ -911,26 +972,28 @@
     var name = String(path).split('/').pop() || 'file';
     var ext = (name.split('.').pop() || '').toLowerCase();
     var mime = record.mime || mimeForPath(path);
-    var dataUrl = record.dataUrl || bytesToDataUrl(record.bytes, mime);
-    var content = [];
-    if (/^(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(ext)) {
-      content.push(el('img', { src: dataUrl, style: { maxWidth: '100%', maxHeight: '60vh', display: 'block', margin: '0 auto' } }));
-    } else if (/^(txt|md|json|csv|log|ya?ml|xml|css|js|ts|html?|ini|cfg|env|sh|py|java|go|rs|sql|toml)$/.test(ext)) {
-      var bytes = dataUrlToBytes(dataUrl).bytes;
-      var text = App.Zip && App.Zip.decodeText ? App.Zip.decodeText(bytes) : '';
-      if (text.length > 512 * 1024) text = text.slice(0, 512 * 1024) + '\n…';
-      content.push(el('pre', { class: 'asset-preview-text', text: text }));
-    } else if (ext === 'pdf') {
-      content.push(el('iframe', { src: dataUrl, style: { width: '100%', height: '60vh', border: 'none' } }));
-    } else {
-      content.push(el('div', { class: 'muted', text: t('explorer.unsupportedPreview') }));
-    }
-    UI.modal({
-      title: name, wide: true, content: content,
-      actions: [
-        UI.button({ label: t('explorer.downloadAsset'), onClick: function () { downloadAsset(path); } }),
-        UI.button({ label: t('common.close') })
-      ]
+    getAssetBytes(path).then(function (raw) {
+      if (!raw) { toast(t('explorer.unsupportedPreview'), 'warn'); return; }
+      var dataUrl = bytesToDataUrl(raw, mime);
+      var content = [];
+      if (/^(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(ext)) {
+        content.push(el('img', { src: dataUrl, style: { maxWidth: '100%', maxHeight: '60vh', display: 'block', margin: '0 auto' } }));
+      } else if (/^(txt|md|json|csv|log|ya?ml|xml|css|js|ts|html?|ini|cfg|env|sh|py|java|go|rs|sql|toml)$/.test(ext)) {
+        var text = App.Zip && App.Zip.decodeText ? App.Zip.decodeText(raw) : '';
+        if (text.length > 512 * 1024) text = text.slice(0, 512 * 1024) + '\n…';
+        content.push(el('pre', { class: 'asset-preview-text', text: text }));
+      } else if (ext === 'pdf') {
+        content.push(el('iframe', { src: dataUrl, style: { width: '100%', height: '60vh', border: 'none' } }));
+      } else {
+        content.push(el('div', { class: 'muted', text: t('explorer.unsupportedPreview') }));
+      }
+      UI.modal({
+        title: name, wide: true, content: content,
+        actions: [
+          UI.button({ label: t('explorer.downloadAsset'), onClick: function () { downloadAsset(path); } }),
+          UI.button({ label: t('common.close') })
+        ]
+      });
     });
   }
 
@@ -939,12 +1002,20 @@
     if (!doc) return;
     if (state.tabs.indexOf(path) < 0) state.tabs.push(path);
     state.activePath = path;
-    editor.open(doc);
-    editor.updateDirty();
-    renderTabs();
-    refreshExplorer();
-    // 移动端：从文件/大纲页打开文档后直接进入编辑页，省去手动切 tab
-    if (isMobileLayout()) setMobilePage('editor');
+    // 正文按需从 docBodies 载入，不再依赖启动时全量进内存。
+    // 读取是异步的，用令牌防止快速切换文档时旧的读取结果覆盖新文档。
+    var token = ++state.openToken;
+    return store.getBody(path).then(function (body) {
+      if (token !== state.openToken || state.activePath !== path) return null;
+      var view = Object.assign({}, doc, { body: body });
+      editor.open(view);
+      editor.updateDirty();
+      renderTabs();
+      refreshExplorer();
+      // 移动端：从文件/大纲页打开文档后直接进入编辑页，省去手动切 tab
+      if (isMobileLayout()) setMobilePage('editor');
+      return view;
+    });
   }
 
   function writePinned(paths) {
@@ -963,7 +1034,7 @@
     if (state.pinned.indexOf(path) >= 0) writePinned(state.pinned.filter(function (p) { return p !== path; }));
     if (state.activePath === path) {
       state.activePath = state.tabs[Math.max(0, index - 1)] || null;
-      if (state.activePath) editor.open(store.get(state.activePath));
+      if (state.activePath) openDoc(state.activePath);
       else editor.clear();
     }
     renderTabs();
@@ -1136,7 +1207,7 @@
       if (state.pinned.indexOf(path) >= 0) writePinned(state.pinned.filter(function (p) { return p !== path; }));
       if (state.activePath === path) {
         state.activePath = state.tabs[state.tabs.length - 1] || null;
-        if (state.activePath) editor.open(store.get(state.activePath)); else editor.clear();
+        if (state.activePath) openDoc(state.activePath); else editor.clear();
       }
       refreshExplorer();
       renderTabs();
@@ -1230,15 +1301,6 @@
 
   function conflictEntry(path, local, remote, type) {
     return { path: path, local: local, remote: remote, type: type || 'content' };
-  }
-
-  function localConflictView(doc) {
-    if (!doc) return { title: '', body: '', deleted: true };
-    return {
-      title: doc.title || '', body: doc.body || '',
-      updatedAt: doc.updatedAt || 0, deviceId: doc.deviceId || '',
-      deleted: !!doc.deleted
-    };
   }
 
   /** 冲突弹窗：逐条并排展示本地/远端内容，用户自行选择 */
@@ -1414,12 +1476,12 @@
         });
       })).then(function (fetched) {
         var conflicts = [];
+        var candidates = [];
         fetched.forEach(function (item) {
           if (!item || !store.pending[item.path]) return;
           var local = store.docs[item.path];
           if (local) {
-            conflicts.push(conflictEntry(item.path, localConflictView(local),
-              Object.assign({ deleted: false }, item.meta), 'content'));
+            candidates.push({ path: item.path, local: local, remote: Object.assign({ deleted: false }, item.meta) });
           }
         });
         if (!treeResult.truncated) {
@@ -1427,12 +1489,27 @@
             var doc = store.docs[path];
             if (doc.deleted || !doc.sha || remoteMap[path]) return;
             if (store.pending[path]) {
-              conflicts.push(conflictEntry(path, localConflictView(doc),
-                { deleted: true, updatedAt: 0, deviceId: '' }, 'delete'));
+              candidates.push({ path: path, local: doc, remote: { deleted: true, updatedAt: 0, deviceId: '' } });
             }
           });
         }
-
+        // 冲突对比要展示本地正文，先按需把候选文档的正文读进来
+        return candidates.reduce(function (chain, candidate) {
+          return chain.then(function () {
+            return store.getBody(candidate.path).then(function (body) {
+              conflicts.push(conflictEntry(candidate.path, {
+                title: candidate.local.title || '', body: body,
+                updatedAt: candidate.local.updatedAt || 0,
+                deviceId: candidate.local.deviceId || '',
+                deleted: !!candidate.local.deleted
+              }, candidate.remote, candidate.remote && candidate.remote.deleted ? 'delete' : 'content'));
+            });
+          });
+        }, Promise.resolve()).then(function () { return { conflicts: conflicts, fetched: fetched }; });
+      }).then(function (stage) {
+        // fetched 是上一个回调的局部参数，这里必须从 stage 里取，否则运行时拿不到
+        var conflicts = stage.conflicts;
+        var fetched = stage.fetched;
         if (conflicts.length) {
           conflicts.forEach(function (entry) {
             if (entry.type === 'delete') store.applyRemoteDeletion(entry.path);
@@ -1538,9 +1615,11 @@
         return storage.get('assets', path).then(function (record) {
           if (!record) return storage.del('assetPending', path);
           var mime = record.mime || mimeForPath(path);
-          var dataUrl = record.dataUrl || bytesToDataUrl(record.bytes, mime);
-          return client.putBinary(path, dataUrl, 'docs: upload ' + String(path).split('/').pop(), null, mime)
-            .then(function () { return storage.del('assetPending', path); });
+          // 二进制存在 assetBlobs，按需读出再上传
+          return getAssetBytes(path).then(function (bytes) {
+            return client.putBinary(path, bytes, 'docs: upload ' + String(path).split('/').pop(), null, mime)
+              .then(function () { return storage.del('assetPending', path); });
+          });
         });
       }).then(function () {
         var index = state.pendingAssets.indexOf(path);
@@ -1563,6 +1642,133 @@
     return chain;
   }
 
+  // 每批合并成一次提交。GitHub 对单次 tree/commit 的条目数没有硬上限，
+  // 但批次越大单次请求越大、失败重放成本越高，100 是请求体积与失败隔离的折中。
+  var PUSH_BATCH_SIZE = 100;
+  // 待推送文件少于这个数量时逐项回查远端 sha：一次递归读 tree 在超大仓库要几十秒
+  var STAT_PATH_LIMIT = 20;
+
+  /** 把冲突项逐个拉回远端正文，交给现有的冲突流程处理，返回这些 path */
+  function isolatePushConflicts(conflicts) {
+    var handled = [];
+    var chain = Promise.resolve();
+    conflicts.forEach(function (item) {
+      chain = chain.then(function () {
+        // 本地删掉、且从未同步过：远端那份不是我们产生的，不提示冲突，直接放弃本地删除意图
+        if (item.op === 'delete' && !item.doc.sha) {
+          store.markSynced(item.path, null, null);
+          handled.push(item.path);
+          return null;
+        }
+        log(t('log.uploadConflict', { path: item.path }));
+        client.invalidateDoc(item.path);
+        return client.getFile(item.path, { force: true }).then(function (remote) {
+          handled.push(item.path);
+          if (!remote) { store.markSynced(item.path, null, null); return null; }
+          var parsed = DocsStore.parse(remote.content);
+          store.markConflictWithRemote(item.path, {
+            title: parsed.title, tags: parsed.tags, body: parsed.body,
+            updatedAt: parsed.updatedAt, deviceId: parsed.deviceId,
+            sha: remote.sha, etag: remote.etag
+          }, t('log.uploadConflict', { path: item.path }));
+          toast(t('toast.conflict'), 'warn');
+          return null;
+        });
+      });
+    });
+    return chain.then(function () { return handled; });
+  }
+
+  /**
+   * 提交前核对远端 blob sha。tree 提交不会像 contents API 那样用 sha 参数做 409 校验，
+   * 少了这一步就会把别人刚推的版本静默覆盖掉——这是 Git Data 通道唯一的代价。
+   */
+  function findPushConflicts(items) {
+    if (!items.length) return Promise.resolve([]);
+    // 文件少时逐项回查更划算：一次递归读 tree 在超大仓库要几十秒，
+    // 而十来个文件只需十来个 304 级的小请求。
+    if (items.length <= STAT_PATH_LIMIT) {
+      var shas = {};
+      return items.reduce(function (chain, item) {
+        return chain.then(function () {
+          return client.statFile(item.path).then(function (meta) {
+            // 只记录存在的路径；不存在的当作「未知」，由 classify 按保守策略处理
+            if (meta) shas[item.path] = meta.sha;
+          }, function () { /* 回查失败保持未知 */ });
+        });
+      }, Promise.resolve()).then(function () {
+        return App.PushPlan.classifyConflicts(items, shas);
+      });
+    }
+    return client.remoteShas().then(function (remote) {
+      if (!remote.truncated) return remote.shas;
+      // tree 被截断（超大仓库）时，未列出的路径不能当作「远端不存在」，逐个回查
+      var known = remote.shas;
+      var suspect = items.filter(function (item) {
+        return !Object.prototype.hasOwnProperty.call(known, item.path);
+      });
+      return suspect.reduce(function (chain, item) {
+        return chain.then(function () {
+          return client.statFile(item.path).then(function (meta) {
+            if (meta) known[item.path] = meta.sha;
+          }, function () { /* 回查失败保持未知，classify 按保守策略处理 */ });
+        });
+      }, Promise.resolve()).then(function () { return known; });
+    }).then(function (known) {
+      return App.PushPlan.classifyConflicts(items, known);
+    });
+  }
+
+  /** 按批读取正文并提交；单批失败不影响后续批次 */
+  function pushDocsBatch(items) {
+    var result = { pushed: 0, failed: [], batches: 0 };
+    if (!items.length) return Promise.resolve(result);
+    var batches = App.PushPlan.chunk(items, PUSH_BATCH_SIZE);
+    var chain = Promise.resolve();
+    batches.forEach(function (group) {
+      chain = chain.then(function () {
+        // 正文不在内存里，按批从 docBodies 读出来，避免万级文档一次性占满内存
+        return Promise.all(group.map(function (item) {
+          if (item.op === 'delete') return { path: item.path, delete: true };
+          return store.getBody(item.path).then(function (body) {
+            return { path: item.path, text: DocsStore.serialize(Object.assign({}, item.doc, { body: body })) };
+          }, function (err) {
+            result.failed.push({ path: item.path, error: err });
+            return null;
+          });
+        })).then(function (resolved) {
+          var entries = resolved.filter(Boolean);
+          if (!entries.length) return null;
+          var only = entries.length === 1 ? entries[0] : null;
+          var message = only
+            ? (only.delete ? 'docs: delete ' + only.path : 'docs: update ' + only.path)
+            : 'docs: sync ' + entries.length + ' files';
+          return client.commitBatch(entries, { message: message }).then(function (res) {
+            result.batches++;
+            res.files.forEach(function (file) {
+              store.markSynced(file.path, file.sha, null);
+              result.pushed++;
+              log(t('log.pushed', { path: file.path }));
+            });
+            res.deleted.forEach(function (path) {
+              store.markSynced(path, null, null);
+              result.pushed++;
+              log(t('log.pushed', { path: path }));
+            });
+            res.failures.forEach(function (failure) { result.failed.push(failure); });
+            return null;
+          }, function (err) {
+            // 整批失败：记下来继续下一批。pending 保持原样，下次同步会自动重试这些文件。
+            result.failed.push({ path: '(' + entries.length + ' 个文件的批次)', error: err });
+            log('批次提交失败（' + entries.length + ' 个文件）：' + err.message);
+            return null;
+          });
+        });
+      });
+    });
+    return chain.then(function () { return result; });
+  }
+
   function pushPending() {
     var items = store.pendingList();
     if (!items.length && !state.pendingAssets.length && !state.pendingAssetDeletes.length) {
@@ -1570,44 +1776,22 @@
       return Promise.resolve({ pushed: 0 });
     }
     if (items.length) log(t('log.pushStart', { count: items.length }));
-    var pushed = 0;
-    var chain = Promise.resolve();
-    items.forEach(function (item) {
-      chain = chain.then(function () {
-        var doc = item.doc;
-        var content = DocsStore.serialize(doc);
-        if (item.op === 'delete') {
-          return client.deleteFile(item.path, 'docs: delete ' + item.path, doc.sha).then(function (res) {
-            store.markSynced(item.path, null, null);
-            pushed++;
-            log(t('log.pushed', { path: item.path }));
-          });
-        }
-        return client.putFile(item.path, content, 'docs: update ' + item.path, doc.sha).then(function (res) {
-          store.markSynced(item.path, res.sha, null);
-          pushed++;
-          log(t('log.pushed', { path: item.path }));
-        }).catch(function (err) {
-          if (err.code === 'CONFLICT') {
-            log(t('log.uploadConflict', { path: item.path }));
-            client.invalidateDoc(item.path);
-            return client.getFile(item.path, { force: true }).then(function (remote) {
-              if (!remote) { store.markSynced(item.path, null, null); return; }
-              var parsed = DocsStore.parse(remote.content);
-              store.markConflictWithRemote(item.path, {
-                title: parsed.title, tags: parsed.tags, body: parsed.body,
-                updatedAt: parsed.updatedAt, deviceId: parsed.deviceId,
-                sha: remote.sha, etag: remote.etag
-              }, t('log.uploadConflict', { path: item.path }));
-              toast(t('toast.conflict'), 'warn');
-            });
-          }
-          throw err;
-        });
+    return findPushConflicts(items).then(function (conflicts) {
+      if (!conflicts.length) return items;
+      return isolatePushConflicts(conflicts).then(function (handled) {
+        return items.filter(function (item) { return handled.indexOf(item.path) < 0; });
       });
-    });
-    return chain.then(function () { return pushPendingAssets(); }).then(function () {
-      return { pushed: pushed };
+    }).then(function (clean) {
+      return pushDocsBatch(clean);
+    }).then(function (res) {
+      return pushPendingAssets().then(function () {
+        if (res.failed.length) {
+          var first = res.failed[0];
+          var detail = first && first.error && first.error.message ? '：' + first.error.message : '';
+          log('有 ' + res.failed.length + ' 个文件未推送成功' + detail);
+        }
+        return { pushed: res.pushed, failed: res.failed };
+      });
     });
   }
 
@@ -1680,6 +1864,20 @@
       title: t('command.title'), small: true, focus: input,
       content: [input, el('div', { style: { marginTop: '10px' } }, [list])], actions: []
     });
+    // 万级文档时不能把所有文档都铺成菜单项：只保留匹配度最高的前 50 条
+    var DOC_LIMIT = 50;
+    var docCommands = null;
+    var docCommandsFrom = null;
+    function buildDocCommands() {
+      // store.list() 本身带缓存，返回同一个数组引用；引用变了说明文档集合变了
+      var source = store.list();
+      if (docCommands && docCommandsFrom === source) return docCommands;
+      docCommandsFrom = source;
+      docCommands = source.map(function (doc) {
+        return { iconName: 'file', label: t('command.openDoc') + '：' + (doc.title || doc.path), path: doc.path };
+      });
+      return docCommands;
+    }
     function render() {
       var q = input.value.toLowerCase();
       list.innerHTML = '';
@@ -1691,16 +1889,29 @@
         { iconName: 'settings', label: t('command.settings'), run: function () { settingsPanel.open(); } },
         { iconName: 'moon', label: t('command.toggleTheme'), run: function () { setSetting('theme', state.settings.theme === 'dark' ? 'light' : 'dark'); } }
       ];
-      store.list().forEach(function (doc) {
-        commands.push({ iconName: 'file', label: t('command.openDoc') + '：' + (doc.title || doc.path), run: function () { openDoc(doc.path); } });
+      var shown = 0;
+      commands.forEach(function (c) {
+        if (q && c.label.toLowerCase().indexOf(q) < 0) return;
+        if (shown++ >= DOC_LIMIT) return;
+        list.appendChild(commandItem(c));
       });
-      commands.filter(function (c) { return !q || c.label.toLowerCase().indexOf(q) >= 0; }).forEach(function (c) {
-        list.appendChild(el('div', {
-          class: 'menu-item',
-          onClick: function () { dialog.close(); c.run(); }
-        }, [UI.icon(c.iconName), el('span', { text: c.label })]));
-      });
+      var docs = buildDocCommands();
+      for (var i = 0; i < docs.length && shown < DOC_LIMIT; i++) {
+        var c = docs[i];
+        if (q && c.label.toLowerCase().indexOf(q) < 0) continue;
+        shown++;
+        list.appendChild(commandItem(c, c.path));
+      }
       if (!list.children.length) list.appendChild(el('div', { class: 'dropdown-empty', text: t('command.empty') }));
+    }
+    function commandItem(c, path) {
+      return el('div', {
+        class: 'menu-item',
+        onClick: function () {
+          dialog.close();
+          if (path) openDoc(path); else c.run();
+        }
+      }, [UI.icon(c.iconName), el('span', { text: c.label })]);
     }
     input.addEventListener('input', render);
     render();
@@ -2087,7 +2298,8 @@
       setLocale: setLocale,
       binding: state.binding, setBinding: setBinding, prepareBinding: prepareBinding, refreshClient: refreshClient,
       listRepos: listRepos, listBranches: listBranches,
-      getAssetDataUrl: getAssetDataUrl, saveAsset: saveAsset, storage: storage,
+      getAssetDataUrl: getAssetDataUrl, saveAsset: saveAsset, saveAssetBytes: saveAssetBytes,
+      bytesToDataUrl: bytesToDataUrl, storage: storage,
       uploadFiles: uploadFiles, downloadDoc: downloadDoc,
       assets: function () { return state.assets; },
       previewAsset: previewAsset, downloadAsset: downloadAsset, deleteAsset: deleteAsset,

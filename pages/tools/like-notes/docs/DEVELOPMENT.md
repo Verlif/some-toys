@@ -8,7 +8,7 @@
 
 - 经典 `<script>` 脚本（非 ES Module），挂载全局对象，保证 `file://` 直接打开可用。
 - 原生 DOM API + CSS 变量，无第三方 UI 框架。
-- 数据落在 `IndexedDB`（`docs-kb`，六个仓库），首次启动自动迁移旧 `localStorage` 数据；GitHub 作为远端存储与版本历史。
+- 数据落在 `IndexedDB`（`docs-kb`，十个仓库），首次启动自动迁移旧 `localStorage` 数据；GitHub 作为远端存储与版本历史。
 - ZIP 导出/导入使用原生 `CompressionStream` / `DecompressionStream`，不支持时回退 STORE，保持零依赖。
 - 二维码生成/识别使用 `js/vendor/` 内置的 qrcode-generator（MIT）与 jsQR（Apache-2.0），不请求 CDN；许可说明见 `js/vendor/README.md`。
 
@@ -127,7 +127,7 @@ CSS 入口为 `css/style.css`，按 `tokens → components → layout → markdo
 
 ## 6. IndexedDB 仓库与旧数据迁移
 
-数据库 `docs-kb` v1（`js/idb.js`）：
+数据库 `docs-kb` v4（`js/idb.js`）：
 
 | 仓库 / kv 键 | 写入方 | 内容 |
 | --- | --- | --- |
@@ -136,16 +136,22 @@ CSS 入口为 `css/style.css`，按 `tokens → components → layout → markdo
 | `folders` | `app.js` | 文件夹占位记录 `{ path }` |
 | `kv:lastSync` | `app.js` | 上次成功同步的时间戳（毫秒） |
 | `kv:pinnedTabs` | `app.js` | 置顶标签路径数组 |
-| `docs` | `DocsStore` | 每条 `{ path, ...DocumentRecord }`，全量本地文档 |
+| `docs` | `DocsStore` | 每条 `{ path, ...DocumentRecord }`，**只有元数据**，不含正文 |
+| `docBodies` | `DocsStore` | 每条 `{ path, body, updatedAt }`，正文按需读取（内存 LRU 40 篇） |
 | `pending` | `DocsStore` | 每条 `{ path, op, updatedAt, deviceId }` 待同步队列 |
 | `kv:tree` | `DocsStore` | `{ map, fetchedAt }` 最近一次 Git Tree 快照 |
 | `kv:device` | `DocsStore` | 当前浏览器设备 ID，冲突决胜用 |
-| `apiCache` | `GitHubDocs` | GitHub GET 响应缓存（key / data / etag / fetchedAt） |
+| `apiCache` | `GitHubDocs` | GitHub GET 响应缓存（key / data / etag / fetchedAt），上限 300 条 / 8MB |
 | `kv:locale` | `I18n` | 当前语言代码：`zh-CN` / `en` / `ja` |
-| `assets` | `Images` / `app.js` | 图片 `{ path, dataUrl }` 或 `{ path, bytes, mime }` |
+| `assets` | `Images` / `app.js` | 图片**元数据** `{ path, mime, size }`，不含二进制 |
+| `assetBlobs` | `Images` / `app.js` | 图片二进制 `{ path, bytes }` |
+| `assetPending` | `Images` / `app.js` | 待上传资源路径 |
+| `assetDeletes` | `Images` / `app.js` | 待删除资源路径 |
 | `kv:migrationDone` | `App.Storage` | 一次性迁移标记 |
 
-首次打开会迁移旧键 `docs-kb:docs` / `:pending` / `:folders` / `:tree` / `:settings` / `:binding` / `:lastSync` / `:pinnedTabs` / `:device` / `:locale` / `:api-cache` 与旧 demo 的 `config-sync:github-binding`，成功后删除旧键。若 IDB 不可用，降级为 localStorage 前缀 `docs-kb:idb:`。
+**v3 → v4 自动迁移**：打开旧库时 `onupgradeneeded` 在同一个事务里把 `docs.body` 搬到 `docBodies`、把 `assets.bytes`（或 `dataUrl` 解码后）搬到 `assetBlobs`，然后删掉旧字段。迁移是幂等的，重复打开不会出错；老记录只有 `dataUrl` 也能正确转成二进制。
+
+首次打开会迁移旧键 `docs-kb:docs` / `:pending` / `:folders` / `:tree` / `:settings` / `:binding` / `:lastSync` / `:pinnedTabs` / `:device` / `:locale` / `:api-cache` 与旧 demo 的 `config-sync:github-binding`，成功后删除旧键。若 IDB 不可用，降级为 localStorage 前缀 `docs-kb:idb:`（容量约 5MB，写满时控制台告警而不是静默丢弃）。
 
 调试时可在 DevTools → Application → IndexedDB → `docs-kb` 中清空数据库恢复初始状态；如仍看到旧键，说明迁移未完成。
 
@@ -182,8 +188,12 @@ node --check js/*.js js/features/*.js
 - 设置 → GitHub：无 token 时控件禁用、下拉框为规范空态；输入 token 后显示全屏蒙层加载。
 - 设置 → 同步：重试次数 0–5 可改，修改后立即影响新建的客户端。
 - 编辑器右上角三种视图切换正常；预览分栏标题显示。
-- 粘贴/拖放图片：离线插入 dataURL；已绑定上传至 `docs/assets/` 并插入相对链接；两种情况下图片都写入 IndexedDB `assets`，断网刷新后预览仍可显示。
+- 粘贴/拖放图片：离线插入 dataURL；已绑定上传至 `docs/assets/` 并插入相对链接；两种情况下图片二进制都写入 IndexedDB `assetBlobs`，断网刷新后预览仍可显示。
 - 首次从旧版本升级：旧 `docs-kb:*` localStorage 键被迁入 IndexedDB 后删除，文档与设置不丢失。
+- **从 v3 升级到 v4**：打开旧库后，`docs` 里不再有 `body` 字段、`docBodies` 里出现对应正文；`assets` 里不再有 `dataUrl`/`bytes`、`assetBlobs` 里出现二进制。原有文档内容、标签、图片预览都不变。
+- **大文件**：粘贴/上传一张 3MB 以上图片，同步能成功；编辑一篇 5MB 的 Markdown，能正常打开、编辑、保存与推送（GitHub contents API 超 1MB 时自动走 raw 通道读取）。
+- **超长文档**：打开超过 1200 行的文档时，自动折行开关置灰并提示，行号仍对齐、滚动不卡顿。
+- **全文搜索**：万级文档下输入关键字，标题/标签命中立即出现，正文命中在约 200ms 内补齐；连续快速输入不会出现旧结果覆盖新结果。
 - 文件夹右键 → 导出文件夹：得到 ZIP，含 `.md`、引用的 `assets/*` 与 `manifest.json`；用系统解压工具可打开。
 - 文件夹右键 → 从 ZIP 导入到此处：文档落到目标文件夹，图片相对链接随目录深度重写；同名文档弹出覆盖/跳过选择，选择跳过不改动本地内容。
 - 侧栏下载/上传按钮或命令面板：`导出全部` / `导入到根目录` 正常，三语文案齐全。

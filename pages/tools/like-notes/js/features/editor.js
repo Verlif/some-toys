@@ -136,7 +136,7 @@
     lineMeasure.setAttribute('aria-hidden', 'true');
     var textarea = el('textarea', {
       spellcheck: false, placeholder: ctx.t('editor.placeholder'),
-      onInput: function () { if (applyingEdit) return; ctx.onEditorInput(); updateLineNumbers(); renderPreview(); },
+      onInput: function () { if (applyingEdit) return; ctx.onEditorInput(); updateLineNumbers(); renderPreviewSoon(); },
       onKeydown: function (e) {
         // 输入法组合输入期间不拦截按键，避免打断中文候选词
         if (e.isComposing || e.keyCode === 229) return;
@@ -348,7 +348,24 @@
       return rows;
     }
 
+    // 大文档用单个文本节点渲染行号：十万行也只占 1 个 DOM 节点，避免逐行建节点卡死
+    var LINE_TEXT_THRESHOLD = 1200;
+    var lineNumbersMode = 'items';
+    // 记录「no-word-wrap」是否由超大文档强制加上，避免覆盖用户在设置里的选择
+    var forcedNoWrap = false;
+
+    function renderLineNumbersText(count, lineHeight) {
+      if (lineNumbersMode !== 'text') { lineNumbers.innerHTML = ''; lineNumbersMode = 'text'; }
+      var parts = new Array(count);
+      for (var i = 0; i < count; i++) parts[i] = String(i + 1);
+      lineNumbers.textContent = parts.join('\n');
+      var cs = window.getComputedStyle(textarea);
+      lineNumbers.style.paddingTop = (parseFloat(cs.paddingTop) || 16) + 'px';
+      lineNumbers.style.lineHeight = lineHeight + 'px';
+    }
+
     function renderLineNumbers(rows, lineHeight) {
+      if (lineNumbersMode !== 'items') { lineNumbers.innerHTML = ''; lineNumbersMode = 'items'; }
       var count = rows.length;
       var nodes = lineNumbers.children;
       while (nodes.length > count) lineNumbers.removeChild(lineNumbers.lastChild);
@@ -372,6 +389,26 @@
       if (!active) return;
       var lines = textarea.value.split('\n');
       var lineHeight = currentLineHeight();
+      // 超大文档：逐行测量与逐行建节点都会卡死，改为关闭软折行 + 单节点渲染行号
+      var huge = lines.length > LINE_TEXT_THRESHOLD;
+      if (huge) {
+        if (!root.classList.contains('no-word-wrap')) {
+          forcedNoWrap = true;
+          root.classList.add('no-word-wrap');
+          refreshWrapToggle();
+        }
+        renderLineNumbersText(lines.length, lineHeight);
+        lineNumbers.scrollTop = textarea.scrollTop;
+        return;
+      }
+      // 换回普通文档时，把「因过大而强制关闭」的折行状态还原
+      if (forcedNoWrap) {
+        forcedNoWrap = false;
+        if (ctx.settings.wordWrap !== false) {
+          root.classList.remove('no-word-wrap');
+          refreshWrapToggle();
+        }
+      }
       var rows;
       if (isWordWrapOn()) {
         rows = measureRows(lines);
@@ -401,14 +438,28 @@
     function refreshWrapToggle() {
       var on = isWordWrapOn();
       var key = on ? 'editor.wrapOn' : 'editor.wrapOff';
+      // 超大文档会被强制关闭软折行，这里如实提示，而不是显示一个点了没反应的开关
+      var forced = active && lineCount(textarea.value) > LINE_TEXT_THRESHOLD;
       wrapToggle.setAttribute('data-i18n-title', key);
-      wrapToggle.title = ctx.t(key);
-      wrapToggle.setAttribute('aria-label', ctx.t(key));
+      wrapToggle.title = forced ? ctx.t('editor.wrapTooLarge') : ctx.t(key);
+      wrapToggle.setAttribute('aria-label', wrapToggle.title);
       wrapToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
       wrapToggle.classList.toggle('active', on);
+      wrapToggle.classList.toggle('disabled', !!forced);
+    }
+
+    function lineCount(text) {
+      var n = 1;
+      for (var i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+      return n;
     }
 
     function toggleWordWrap() {
+      // 超大文档强制关闭软折行，点开关没有意义，直接给出提示
+      if (active && lineCount(textarea.value) > LINE_TEXT_THRESHOLD) {
+        ctx.toast(ctx.t('editor.wrapTooLarge'));
+        return;
+      }
       // 与设置 → 编辑器里的「自动换行」共用同一个设置项
       ctx.setSetting('wordWrap', !isWordWrapOn());
       // 期望「点一下立刻生效」：同步重排一次（applySettings 里的下一帧重排仍会兜底）
@@ -588,7 +639,20 @@
       preview.scrollTop = ratio * (preview.scrollHeight - preview.clientHeight);
     }
 
+    // 超大文档的预览渲染代价很高：输入时先防抖，避免每次按键都重排整篇
+    var PREVIEW_DEBOUNCE = 400;
+    var previewTimer = null;
+    function renderPreviewSoon() {
+      if (lineCount(textarea.value) <= LINE_TEXT_THRESHOLD) { renderPreview(); return; }
+      if (previewTimer) clearTimeout(previewTimer);
+      previewTimer = setTimeout(function () {
+        previewTimer = null;
+        renderPreview();
+      }, PREVIEW_DEBOUNCE);
+    }
+
     function renderPreview() {
+      if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
       if (!active) { outlineList.innerHTML = ''; outlineEmpty.hidden = false; return; }
       var result = Markdown.render(textarea.value);
       // 大纲始终由正文 Markdown 生成；源码模式只跳过预览区域渲染

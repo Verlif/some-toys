@@ -29,13 +29,13 @@ new GitHubDocs({
 | `listRepos()` | `Promise<Array<{fullName, private}>>` | 当前 token 可见仓库，缓存 10 分钟；无 token 返回 `[]` |
 | `listBranches(owner, repo)` | `Promise<string[]>` | 分支名列表，缓存 10 分钟 |
 | `listTree(force?)` | `Promise<{files, folders, truncated, sha, fromCache}>` | 一次拿全文件清单与 blob sha；缓存 60 秒 |
-| `getFile(relPath, options?)` | `Promise<{path, content, sha, etag, fromCache} \| null>` | `options: { ref?, force? }`；404 返回 `null` |
-| `putFile(relPath, content, message?, sha?)` | `Promise<{sha, commit}>` | 新建/更新文本文件；`sha` 用于乐观锁 |
+| `getFile(relPath, options?)` | `Promise<{path, content, sha, etag, fromCache} \| null>` | `options: { ref?, force? }`；404 返回 `null`。**文件超过 1MB 时 GitHub contents API 不返回 `content`**，此时自动回退到 raw 通道（`Accept: application/vnd.github.raw`）取全文，调用方无感知 |
+| `putFile(relPath, content, message?, sha?)` | `Promise<{sha, commit}>` | 新建/更新文本文件；`sha` 用于乐观锁；超过 GitHub 限制时抛出的错误带 `tooLarge: true` |
 | `deleteFile(relPath, message?, sha?)` | `Promise<{sha:null, commit}>` | 删除文件；404 视为成功 |
 | `listCommits(relPath, limit?)` | `Promise<Array<{sha,message,date,author,url}>>` | 提交历史，默认 30 条，缓存 5 分钟 |
 | `getFileAtRef(relPath, sha)` | 同 `getFile` | 历史版本；内容不可变，命中后永久缓存 |
-| `getBinary(relPath, options?)` | `Promise<{path, bytes, dataUrl, sha, etag, fromCache} \| null>` | 读取图片等二进制资源 |
-| `putBinary(relPath, source, message?, sha?, mime?)` | `Promise<{sha, commit, dataUrl}>` | `source` 可为 dataURL 字符串、`ArrayBuffer` 或 `Uint8Array` |
+| `getBinary(relPath, options?)` | `Promise<{path, bytes, mime, sha, etag, fromCache} \| null>` | 读取图片等二进制资源；**不返回 dataURL**（大图转 base64 会多占一倍内存），需要时由调用方 `bytesToDataUrl(bytes, mime)`。超过 1MB 同样自动回退 raw 通道 |
+| `putBinary(relPath, source, message?, sha?, mime?)` | `Promise<{sha, commit, bytes, mime}>` | `source` 可为 dataURL 字符串、`ArrayBuffer` 或 `Uint8Array` |
 | `getLimits()` | `{remaining, resetAt, pausedUntil, queued, inflight}` | 配额与队列状态，供状态栏展示 |
 | `invalidateTree()` | `void` | 清 Git Tree 缓存 |
 | `invalidateDoc(relPath)` | `void` | 清该路径相关缓存（含条件请求 ETag） |
@@ -89,8 +89,10 @@ new DocsStore({
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
-| `list()` | `DocumentRecord[]` | 排除 `deleted`，按 `updatedAt` 倒序 |
-| `get(path)` | `DocumentRecord \| null` | 已删除返回 `null` |
+| `list()` | `DocumentRecord[]` | 排除 `deleted`，按 `updatedAt` 倒序；**结果有缓存**，同一数组引用会被复用，写入/删除后自动失效 |
+| `get(path)` | `DocumentRecord \| null` | 已删除返回 `null`。**只含元数据，没有 `body`** |
+| `getBody(path)` | `Promise<string>` | 按需读正文：命中内存 LRU 直接返回，否则从 `docBodies` 读盘 |
+| `peekBody(path)` | `string \| null` | 同步取正文缓存，未载入返回 `null`（用于不能等异步的场合） |
 | `pendingList()` | `Array<{path, op, doc}>` | 过滤掉记录已不存在的项 |
 | `stats()` | `{count, pending, updatedAt}` | 状态栏用 |
 | `upsert(path, fields)` | `DocumentRecord` | 更新文档并写 pending upsert |
@@ -111,8 +113,10 @@ new DocsStore({
 
 ```js
 DocsStore.parse(text)       // { title, tags, updatedAt, deviceId, body }
-DocsStore.serialize(meta)   // frontmatter + body 字符串
+DocsStore.serialize(meta)   // frontmatter + body 字符串（meta 必须自带 body）
 ```
+
+> 正文不在内存里：任何需要正文的地方都要 `await store.getBody(path)`，不要读 `record.body`。
 
 ## 3. Markdown
 
@@ -247,6 +251,8 @@ App.Features.Explorer.create(ctx, mount) // -> { root, refresh(), focusSearch(),
 
 从 `ctx.store.list()` 与 `ctx.folders` 构建树，支持标签筛选、全文搜索、右键菜单、文档拖放到文件夹。
 
+搜索分两级：标题/路径/标签同步匹配（输入防抖 180ms）；正文匹配通过 `ctx.storage.scan('docBodies', ...)` 流式扫描，命中路径记在 `state.bodyHits` 后重渲染，**不把正文载入内存**。扫描带代次令牌，连续输入时旧结果会被丢弃。
+
 ### 6.3 Editor
 
 ```js
@@ -318,16 +324,17 @@ LWW 规则与 `DocsStore` 相同。当前知识库只用它兼容读取旧绑定
 
 ## 8. App.Storage（IndexedDB 持久化）
 
-文件：`js/idb.js`，全局 `App.Storage`。数据库 `docs-kb` v1，仓库：`docs` / `pending` / `folders` / `kv` / `apiCache` / `assets`。
+文件：`js/idb.js`，全局 `App.Storage`。数据库 `docs-kb` v4，仓库：`docs` / `docBodies` / `pending` / `folders` / `kv` / `apiCache` / `assets` / `assetBlobs` / `assetPending` / `assetDeletes`。
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
-| `init()` | `Promise<boolean>` | 打开数据库、首次迁移旧 localStorage；可重复调用，返回同一 Promise |
+| `init()` | `Promise<boolean>` | 打开数据库、首次迁移旧 localStorage、v3→v4 自动拆分正文与二进制；可重复调用，返回同一 Promise |
 | `backend()` | `'indexeddb' \| 'localstorage'` | 当前后端（IDB 不可用时降级） |
 | `kvGet(key)` | `Promise<any>` | 读 `kv` 并自动拆包标量 |
 | `kvPut(key, value)` | `Promise<void>` | 写 `kv`，标量自动包装为 `{ key, value }` |
 | `get(store, key)` / `getAll(store)` | `Promise<record \| null>` / `Promise<record[]>` | 读单条 / 全表 |
-| `put(store, key, value)` / `putMany(store, entries)` | `Promise<void>` | 写入，自动补 keyPath 字段 |
+| `scan(store, onRecord)` | `Promise<number>` | **流式**遍历整表：逐条回调、不把整表堆进内存，返回扫描条数。全文搜索用它，避免万级正文一次性载入 |
+| `put(store, key, value)` / `putMany(store, entries)` | `Promise<void>` | 写入，自动补 keyPath 字段；降级到 localStorage 时容量写满会在控制台告警 |
 | `del(store, key)` / `clear(store)` | `Promise<void>` | 删除单条 / 清空仓库 |
 | `migrateLegacy()` | `Promise<number>` | 一次性迁移旧键，返回迁移条目数 |
 

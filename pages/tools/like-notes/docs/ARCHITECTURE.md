@@ -106,9 +106,9 @@ flowchart TB
 | --- | --- | --- |
 | `settings`、`binding`、`folders`、`lastSync` | `app.js` 的 `state` | 异步从 IndexedDB `kv` 仓库加载，键 `settings` / `binding` / `folders` / `lastSync` |
 | `tabs`、`activePath`、`dirty`、`logs`、`timer` | `app.js` 的 `state` | 纯内存，刷新即丢失 |
-| `docs`、`pending`、`tree`、`deviceId` | `DocsStore` | IndexedDB `docs` / `pending` 仓库 + `kv` 中的 `tree` / `device` |
-| 响应缓存、限流信息、请求队列 | `GitHubDocs` 实例 | 缓存落 IndexedDB `apiCache`，队列只在内存 |
-| 图片二进制 | `App.Storage` / `Images` | IndexedDB `assets`，路径为仓库相对路径（如 `docs/assets/x.png`） |
+| `docs`、`pending`、`tree`、`deviceId` | `DocsStore` | IndexedDB `docs`（元数据）/ `docBodies`（正文）/ `pending` 仓库 + `kv` 中的 `tree` / `device`；正文只在内存 LRU 里保留最近 40 篇 |
+| 响应缓存、限流信息、请求队列 | `GitHubDocs` 实例 | 缓存落 IndexedDB `apiCache`（上限 300 条 / 8MB），队列只在内存 |
+| 图片二进制 | `App.Storage` / `Images` | IndexedDB `assets`（元数据）+ `assetBlobs`（字节），路径为仓库相对路径（如 `docs/assets/x.png`） |
 | 当前语言 | `I18n` | IndexedDB `kv` 中的 `locale` |
 | 草稿输入、当前视图模式、预览滚动位置 | `Editor` 模块 | 内存态，切文档时替换 |
 
@@ -183,11 +183,11 @@ flowchart TB
 
 ### 5.6 文件夹 ZIP 导出 / 导入
 
-1. 导出：`exportArchive(folder)` 用 `DocsStore.serialize()` 把选中文件夹（含子目录）的文档写成仓库相对路径的 `.md`，按正文引用收集 `assets/*`，写 `manifest.json`（version/root/docs/folders/assets），用 `App.Zip.create()` 打包下载。
+1. 导出：`exportArchive(folder)` **逐篇** `await store.getBody(path)` 读正文，每读完一篇立刻抽出它的图片引用（正文随即释放，万级文档导出不会一次性把全文塞进内存），用 `DocsStore.serialize()` 写成仓库相对路径的 `.md`，再按收集到的 `assets/*` 逐个取字节，写 `manifest.json`（version/root/docs/folders/assets），用 `App.Zip.create()` 打包下载。
 2. 导入：用户选 `.zip` → `App.Zip.read()` → 解析 manifest（无 manifest 时兼容纯 `.md` ZIP）→ 把压缩包内 `root` 前缀映射到目标文件夹 → 按新旧目录深度重写 Markdown 中的图片相对链接。
 3. 同名文档弹出冲突列表，逐项或批量选择“覆盖 / 跳过”，绝不自动覆盖；其余文档直接导入。
 4. 导入完成后合并文件夹列表、刷新资源管理器与标签页，并按自动同步设置排队上传。
-5. `App.Zip` 使用原生 `CompressionStream('deflate-raw')` / `DecompressionStream('deflate-raw')`；不支持时写/读 STORE 包，保证零依赖与 `file://` 可用。
+5. `App.Zip` 使用原生 `CompressionStream('deflate-raw')` / `DecompressionStream('deflate-raw')`；不支持时写/读 STORE 包，保证零依赖与 `file://` 可用。实现不写 ZIP64，条目数超过 65535 或总大小超过 4GB 时会明确报错（提示按文件夹分批导出），而不是写出坏包。
 
 ### 5.7 设置变更
 
@@ -208,3 +208,5 @@ flowchart TB
 8. **脚本保持经典脚本形态**，不引入 ESM/bundler，保证 `file://` 直开。
 9. **持久化走 `App.Storage`**，除降级兜底外不直接读写 `localStorage`；首次启动迁移旧数据后清除旧键。
 10. **导入 ZIP 遇到同名必须让用户选择覆盖或跳过**，不静默覆盖，并同步重写图片相对链接。
+11. **正文与二进制不进元数据表**：`docs` 只放元数据、正文在 `docBodies`；`assets` 只放元数据、二进制在 `assetBlobs`。任何需要正文/图片字节的地方都走 `store.getBody()` / `getAssetBytes()` 异步取，禁止依赖 `record.body` 常驻内存。这条保证了万级文档与超大文件下的启动内存与耗时。
+12. **缓存必须有界**：`apiCache` 上限 300 条 / 8MB，超限按 `fetchedAt` 淘汰；大文件 raw 响应不入缓存。

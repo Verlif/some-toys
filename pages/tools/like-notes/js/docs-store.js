@@ -4,11 +4,17 @@
  * 每篇文档在仓库里是一个 Markdown 文件，头部 frontmatter 保存标题、标签、时间戳和设备号。
  * 本地全量缓存、待同步队列与 Tree 快照落在 IndexedDB；冲突按 LWW
  * （updatedAt，deviceId 决胜）处理。所有写操作在内存中立即生效，后台串行落盘。
+ *
+ * 正文与元数据分开存放：docs 表只存标题/标签/时间/sha，正文在 docBodies 表，
+ * 打开文档时才按需载入并进入有上限的 LRU 缓存，万级文档时启动内存占用不再随篇数线性增长。
  */
 (function (global) {
   'use strict';
 
   var Storage = global.App && global.App.Storage;
+
+  /** 正文内存缓存上限：只保留最近打开的若干篇，避免长尾文档常驻内存 */
+  var BODY_CACHE_LIMIT = 40;
 
   function now() {
     return Date.now();
@@ -65,6 +71,12 @@
     this.tree = { map: {}, fetchedAt: 0 };
     this.deviceId = randomId();
     this._writes = Promise.resolve();
+    // 正文 LRU：path -> body，只保留最近打开的若干篇
+    this._bodies = {};
+    this._bodyOrder = [];
+    this._bodyLoading = {};
+    // 改名时正在搬移正文的新键：读它之前要等搬完，否则会读到空正文
+    this._bodyMoving = {};
 
     var self = this;
     this.ready = (Storage ? Storage.init() : Promise.resolve()).then(function () {
@@ -78,7 +90,13 @@
       var docs = results[0] || [], pending = results[1] || [];
       var tree = results[2], device = results[3];
       docs.forEach(function (doc) {
-        if (doc && doc.path) self.docs[doc.path] = doc;
+        if (!doc || !doc.path) return;
+        // 兼容尚未迁移的记录：正文若还挂在元数据里，转进正文缓存
+        if (Object.prototype.hasOwnProperty.call(doc, 'body')) {
+          self._touchBody(doc.path, doc.body == null ? '' : String(doc.body));
+          delete doc.body;
+        }
+        self.docs[doc.path] = doc;
       });
       pending.forEach(function (item) {
         if (item && item.path) self.pending[item.path] = item;
@@ -86,9 +104,89 @@
       if (tree && typeof tree === 'object' && tree.map) self.tree = tree;
       if (device) self.deviceId = device;
       else if (Storage) self._enqueue(Storage.kvPut('device', self.deviceId));
+      // 加载前渲染过空列表时，list() 的缓存是空数组；数据到齐后必须失效，
+      // 否则界面会一直认为"一篇文档都没有"
+      self._invalidateList();
       return self;
     });
   }
+
+  /** 维护正文 LRU 顺序，超限时淘汰最久未用的条目 */
+  DocsStore.prototype._touchBody = function (path, body) {
+    if (body !== undefined) this._bodies[path] = body;
+    var index = this._bodyOrder.indexOf(path);
+    if (index >= 0) this._bodyOrder.splice(index, 1);
+    this._bodyOrder.push(path);
+    while (this._bodyOrder.length > BODY_CACHE_LIMIT) {
+      var evicted = this._bodyOrder.shift();
+      if (evicted !== path) delete this._bodies[evicted];
+    }
+    return this._bodies[path];
+  };
+
+  /** 取正文：命中内存缓存直接返回，否则从 docBodies 读取并进入缓存 */
+  DocsStore.prototype.getBody = function (path) {
+    var self = this;
+    if (Object.prototype.hasOwnProperty.call(this._bodies, path)) {
+      return Promise.resolve(this._touchBody(path));
+    }
+    if (this._bodyMoving[path]) {
+      // 正文正从旧键搬过来，等搬完再读，避免读到尚未写入的空值
+      return this._bodyMoving[path].then(function () {
+        delete self._bodyMoving[path];
+        return self.getBody(path);
+      }, function () {
+        delete self._bodyMoving[path];
+        return self.getBody(path);
+      });
+    }
+    if (this._bodyLoading[path]) return this._bodyLoading[path];
+    if (!Storage) return Promise.resolve(this._touchBody(path, ''));
+    var loading = Storage.get('docBodies', path).then(function (record) {
+      delete self._bodyLoading[path];
+      var body = record && typeof record === 'object' ? String(record.body == null ? '' : record.body) : '';
+      return self._touchBody(path, body);
+    }, function () {
+      delete self._bodyLoading[path];
+      return '';
+    });
+    this._bodyLoading[path] = loading;
+    return loading;
+  };
+
+  /** 同步取已缓存的正文；未载入时返回 null，调用方应改用 getBody */
+  DocsStore.prototype.peekBody = function (path) {
+    return Object.prototype.hasOwnProperty.call(this._bodies, path) ? this._bodies[path] : null;
+  };
+
+  DocsStore.prototype._putBodies = function (paths) {
+    if (!Storage || !paths.length) return;
+    var self = this;
+    // 入队时就把正文快照下来：写任务是异步执行的，期间 LRU 可能已把这条淘汰掉，
+    // 若等到执行时再读 this._bodies 会取不到值，导致正文根本没落盘。
+    var entries = paths.filter(function (path) {
+      return Object.prototype.hasOwnProperty.call(self._bodies, path);
+    }).map(function (path) {
+      var doc = self.docs[path];
+      return { key: path, value: { path: path, body: self._bodies[path], updatedAt: (doc && doc.updatedAt) || 0 } };
+    });
+    if (!entries.length) return;
+    this._enqueue(function () { return Storage.putMany('docBodies', entries); });
+  };
+
+  DocsStore.prototype._delBodies = function (paths) {
+    if (!Storage || !paths.length) return;
+    var self = this;
+    paths.forEach(function (path) {
+      delete self._bodies[path];
+      delete self._bodyMoving[path];
+      var index = self._bodyOrder.indexOf(path);
+      if (index >= 0) self._bodyOrder.splice(index, 1);
+    });
+    this._enqueue(function () {
+      return Promise.all(paths.map(function (path) { return Storage.del('docBodies', path); }));
+    });
+  };
 
   /** 串行落盘，避免快速编辑时写操作乱序 */
   DocsStore.prototype._enqueue = function (task) {
@@ -100,27 +198,32 @@
   };
 
   DocsStore.prototype._putDocs = function (paths) {
-    if (!Storage || !paths.length) return;
+    if (!paths || !paths.length) return;
+    this._invalidateList();
+    if (!Storage) return;
     var self = this;
-    this._enqueue(function () {
-      return Storage.putMany('docs', paths.filter(function (path) {
-        return !!self.docs[path];
-      }).map(function (path) { return { key: path, value: self.docs[path] }; }));
-    });
+    // 同 _putBodies：入队时快照，避免异步执行期间对象被改动或删除导致写入丢失
+    var entries = paths.filter(function (path) {
+      return !!self.docs[path];
+    }).map(function (path) { return { key: path, value: clone(self.docs[path]) }; });
+    if (!entries.length) return;
+    this._enqueue(function () { return Storage.putMany('docs', entries); });
   };
 
   DocsStore.prototype._putPending = function (paths) {
     if (!Storage || !paths.length) return;
     var self = this;
-    this._enqueue(function () {
-      return Storage.putMany('pending', paths.filter(function (path) {
-        return !!self.pending[path];
-      }).map(function (path) { return { key: path, value: self.pending[path] }; }));
-    });
+    var entries = paths.filter(function (path) {
+      return !!self.pending[path];
+    }).map(function (path) { return { key: path, value: self.pending[path] }; });
+    if (!entries.length) return;
+    this._enqueue(function () { return Storage.putMany('pending', entries); });
   };
 
   DocsStore.prototype._delDocs = function (paths) {
-    if (!Storage || !paths.length) return;
+    if (!paths || !paths.length) return;
+    this._invalidateList();
+    if (!Storage) return;
     this._enqueue(function () {
       return Promise.all(paths.map(function (path) { return Storage.del('docs', path); }));
     });
@@ -133,16 +236,23 @@
     });
   };
 
-  /** 可见文档列表（排除已删除），按更新时间倒序 */
+  /** 可见文档列表（排除已删除），按更新时间倒序；结果缓存，写操作时失效 */
   DocsStore.prototype.list = function () {
+    if (this._listCache) return this._listCache;
     var self = this;
-    return Object.keys(this.docs).map(function (path) {
+    this._listCache = Object.keys(this.docs).map(function (path) {
       return self.docs[path];
     }).filter(function (doc) {
       return !doc.deleted;
     }).sort(function (a, b) {
       return (b.updatedAt || 0) - (a.updatedAt || 0);
     });
+    return this._listCache;
+  };
+
+  /** 任何改变 docs 的操作都要让列表缓存失效 */
+  DocsStore.prototype._invalidateList = function () {
+    this._listCache = null;
   };
 
   DocsStore.prototype.get = function (path) {
@@ -177,7 +287,9 @@
     };
     doc.title = fields.title || doc.title || path;
     doc.tags = Array.isArray(fields.tags) ? fields.tags.slice() : (doc.tags || []);
-    doc.body = fields.body == null ? (doc.body || '') : String(fields.body);
+    if (fields.body !== undefined && fields.body !== null) {
+      this._touchBody(path, String(fields.body));
+    }
     doc.updatedAt = now();
     doc.deviceId = this.deviceId;
     doc.deleted = false;
@@ -188,6 +300,7 @@
       path: path, op: 'upsert', updatedAt: doc.updatedAt, deviceId: doc.deviceId
     };
     this._putDocs([path]);
+    this._putBodies([path]);
     this._putPending([path]);
     this.onChange();
     return doc;
@@ -204,6 +317,7 @@
       delete this.docs[path];
       delete this.pending[path];
       this._delDocs([path]);
+      this._delBodies([path]);
       this._delPending([path]);
     } else {
       doc.deleted = true;
@@ -215,20 +329,53 @@
         path: path, op: 'delete', updatedAt: doc.updatedAt, deviceId: doc.deviceId
       };
       this._putDocs([path]);
+      this._delBodies([path]);
       this._putPending([path]);
     }
     this.onChange();
   };
 
+  /**
+   * 重命名 / 移动文档。正文已在内存缓存里时同步搬运；
+   * 未缓存的正文由 _moveBody 从 docBodies 直接改键，期间对新键的读取会等它完成。
+   */
   DocsStore.prototype.rename = function (oldPath, newPath, title) {
     if (oldPath === newPath) return null;
     var oldDoc = this.docs[oldPath];
     if (!oldDoc) return null;
-    var fresh = this.upsert(newPath, {
-      title: title || oldDoc.title, tags: oldDoc.tags.slice(), body: oldDoc.body
-    });
+    var body = this.peekBody(oldPath);
+    var fields = { title: title || oldDoc.title, tags: (oldDoc.tags || []).slice() };
+    // 正文没在缓存里就不要写空串，交给 _moveBody 从库里搬，避免用空正文覆盖真实内容
+    if (body !== null) fields.body = body;
+    var fresh = this.upsert(newPath, fields);
+    var moved = this._moveBody(oldPath, newPath, body);
+    if (moved && typeof moved.then === 'function') this._bodyMoving[newPath] = moved;
     this.remove(oldPath);
     return fresh;
+  };
+
+  /** 把正文从旧键搬到新键（正文未载入内存时直接读库搬运），返回搬运完成的 Promise */
+  DocsStore.prototype._moveBody = function (oldPath, newPath, cached) {
+    var self = this;
+    if (!Storage) return null;
+    if (cached !== null && cached !== undefined) {
+      this._touchBody(newPath, cached);
+      this._putBodies([newPath]);
+      return null;
+    }
+    return this._enqueue(function () {
+      return Storage.get('docBodies', oldPath).then(function (record) {
+        if (!record) return null;
+        var body = String(record.body == null ? '' : record.body);
+        // 搬运是异步的，期间用户可能已经编辑了新文档：此时以内存里的新内容为准
+        if (!Object.prototype.hasOwnProperty.call(self._bodies, newPath)) {
+          self._touchBody(newPath, body);
+        }
+        return Storage.put('docBodies', newPath, {
+          path: newPath, body: self._bodies[newPath], updatedAt: record.updatedAt || 0
+        });
+      });
+    });
   };
 
   function remoteWins(local, remote) {
@@ -247,11 +394,18 @@
     var pending = this.pending[path];
 
     if (!local) {
-      this.docs[path] = Object.assign({
+      var incoming = Object.assign({
         path: path, sha: null, etag: null, syncedAt: 0,
         conflict: false, remote: null, deleted: false
       }, remote);
+      // 正文进正文缓存与 docBodies 表，元数据记录里不保留 body
+      if (Object.prototype.hasOwnProperty.call(incoming, 'body')) {
+        this._touchBody(path, incoming.body == null ? '' : String(incoming.body));
+        delete incoming.body;
+      }
+      this.docs[path] = incoming;
       this._putDocs([path]);
+      this._putBodies([path]);
       this.onChange();
       return 'added';
     }
@@ -271,7 +425,7 @@
     if (local.sha === remote.sha && local.updatedAt === remote.updatedAt) return 'unchanged';
     local.title = remote.title || local.title;
     local.tags = (remote.tags || []).slice();
-    local.body = remote.body || '';
+    this._touchBody(path, remote.body == null ? '' : String(remote.body));
     local.updatedAt = remote.updatedAt || 0;
     local.deviceId = remote.deviceId || '';
     local.sha = remote.sha || null;
@@ -280,6 +434,7 @@
     local.conflict = false;
     local.remote = null;
     this._putDocs([path]);
+    this._putBodies([path]);
     this.onChange();
     return 'updated';
   };
@@ -301,6 +456,7 @@
     doc.remote = null;
     delete this.pending[path];
     this._putDocs([path]);
+    this._delBodies([path]);
     this._delPending([path]);
     this.onChange();
     return 'deleted';
@@ -315,11 +471,12 @@
       delete this.docs[path];
       delete this.pending[path];
       this._delDocs([path]);
+      this._delBodies([path]);
       this._delPending([path]);
     } else {
       doc.title = remote.title || doc.title;
       doc.tags = (remote.tags || []).slice();
-      doc.body = remote.body || '';
+      this._touchBody(path, remote.body == null ? '' : String(remote.body));
       doc.updatedAt = remote.updatedAt || 0;
       doc.deviceId = remote.deviceId || '';
       doc.sha = remote.sha || null;
@@ -329,6 +486,7 @@
       doc.remote = null;
       delete this.pending[path];
       this._putDocs([path]);
+      this._putBodies([path]);
       this._delPending([path]);
     }
     this.onChange();
@@ -391,6 +549,7 @@
     if (doc.deleted) {
       delete this.docs[path];
       this._delDocs([path]);
+      this._delBodies([path]);
     } else {
       if (sha) doc.sha = sha;
       if (etag) doc.etag = etag;
@@ -440,7 +599,10 @@
     } else {
       this.docs = {};
       this.pending = {};
+      this._bodies = {};
+      this._bodyOrder = [];
       this._delDocs(docPaths);
+      this._delBodies(docPaths);
       this._delPending(pendingPaths);
     }
     this.tree = { map: {}, fetchedAt: 0 };

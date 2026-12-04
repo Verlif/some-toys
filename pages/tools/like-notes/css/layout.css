@@ -176,6 +176,8 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 /* 开关型按钮（如自动折行）用按下态表示当前是否开启 */
 .editor-wrap-toggle[aria-pressed="true"],
 .editor-toolbar .editor-actions .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+/* 超大文档会被强制关闭折行，开关置灰表示当前不可操作 */
+.editor-wrap-toggle.disabled { opacity: .45; cursor: not-allowed; }
 
 .panes { display: flex; flex: 1; min-height: 0; }
 .pane { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }

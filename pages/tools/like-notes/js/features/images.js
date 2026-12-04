@@ -7,12 +7,24 @@
   function create(ctx) {
     function t(key, params) { return ctx.t(key, params); }
 
-    function readAsDataUrl(file) {
+    // 本模块内的字节 → dataURL 转换，只用于离线内嵌链接
+    function bytesToDataUrl(bytes, mime) {
+      var chunk = 0x8000;
+      var binary = '';
+      var view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+      for (var i = 0; i < view.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, view.subarray(i, i + chunk));
+      }
+      var base64 = global.btoa ? global.btoa(binary) : '';
+      return 'data:' + (mime || 'application/octet-stream') + ';base64,' + base64;
+    }
+
+    function readAsBytes(file) {
       return new Promise(function (resolve, reject) {
         var reader = new FileReader();
-        reader.onload = function () { resolve(String(reader.result)); };
+        reader.onload = function () { resolve(new Uint8Array(reader.result)); };
         reader.onerror = function () { reject(new Error('读取图片失败')); };
-        reader.readAsDataURL(file);
+        reader.readAsArrayBuffer(file);
       });
     }
 
@@ -35,24 +47,25 @@
     function uploadFile(file) {
       if (!file || !/^image\//.test(file.type)) return Promise.resolve(null);
       ctx.toast(t('editor.uploading'), 'info');
-      return readAsDataUrl(file).then(function (dataUrl) {
+      return readAsBytes(file).then(function (bytes) {
         var path = 'assets/' + fileName(file);
         var canUpload = ctx.client && ctx.binding.token && !ctx.offline();
-        if (!canUpload) {
-          // 离线时内嵌 data URL，保证文档仍可预览；同时缓存进 IndexedDB 供导出/离线查看
-          if (ctx.saveAsset) {
-            ctx.saveAsset(path, dataUrl, file.type)
-              .then(function () { if (ctx.refreshAssets) ctx.refreshAssets(); })
-              .catch(function () {});
-          }
-          return { link: dataUrl, name: file.name, offline: true };
-        }
-        if (ctx.saveAsset) {
-          ctx.saveAsset(path, dataUrl, file.type)
-            .then(function () { if (ctx.refreshAssets) ctx.refreshAssets(); })
+        function cache() {
+          // 本地缓存直接写字节，不再经过 dataUrl，大图少一份内存拷贝
+          if (!ctx.saveAssetBytes && !ctx.saveAsset) return Promise.resolve();
+          var task = ctx.saveAssetBytes
+            ? ctx.saveAssetBytes(path, bytes, file.type)
+            : ctx.saveAsset(path, bytesToDataUrl(bytes, file.type), file.type);
+          return task.then(function () { if (ctx.refreshAssets) ctx.refreshAssets(); })
             .catch(function () {});
         }
-        return ctx.client.putBinary(path, dataUrl, 'docs: upload image ' + file.name).then(function () {
+        if (!canUpload) {
+          // 离线时内嵌 data URL，保证文档仍可预览；同时缓存进 IndexedDB 供导出/离线查看
+          cache();
+          return { link: bytesToDataUrl(bytes, file.type), name: file.name, offline: true };
+        }
+        cache();
+        return ctx.client.putBinary(path, bytes, 'docs: upload image ' + file.name).then(function () {
           return { link: relativeLink(path), name: file.name, offline: false };
         });
       }).then(function (result) {

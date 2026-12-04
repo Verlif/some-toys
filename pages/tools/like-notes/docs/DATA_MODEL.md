@@ -2,18 +2,24 @@
 
 ## 0. 本地持久化总览（IndexedDB）
 
-数据库 `docs-kb`，版本 1，六个对象仓库：
+数据库 `docs-kb`，版本 4，十个对象仓库：
 
 | 仓库 | keyPath | 内容 |
 | --- | --- | --- |
-| `docs` | `path` | 文档记录（见 §3），含正文与冲突快照 |
+| `docs` | `path` | 文档**元数据**（见 §3）：标题、标签、时间戳、sha/etag、冲突快照，**不含正文** |
+| `docBodies` | `path` | 文档正文 `{ path, body, updatedAt }`，按需读取，内存只保留最近 40 篇（LRU） |
 | `pending` | `path` | 待同步队列（见 §4） |
 | `folders` | `path` | 文件夹占位记录 `{ path }` |
 | `kv` | `key` | `settings` / `binding` / `folders` / `lastSync` / `tree` / `device` / `locale` / `pinnedTabs` 及迁移标记 |
-| `apiCache` | `key` | GitHub GET 响应缓存（见 §10） |
-| `assets` | `path` | 图片二进制或 dataURL，`{ path, dataUrl?, bytes?, mime? }` |
+| `apiCache` | `key` | GitHub GET 响应缓存（见 §10），上限 300 条 / 8MB，超限按 `fetchedAt` 淘汰 |
+| `assets` | `path` | 图片**元数据** `{ path, mime, size, hasBlob? }`，不含二进制 |
+| `assetBlobs` | `path` | 图片二进制 `{ path, bytes }` |
+| `assetPending` | `path` | 待上传资源队列 |
+| `assetDeletes` | `path` | 待删除资源队列 |
 
-`App.Storage.init()` 负责打开数据库；首次启动会把旧版 `docs-kb:*` localStorage 键一次性迁入并清除。若浏览器禁用 IndexedDB，降级为 localStorage 的异步兼容层（前缀 `docs-kb:idb:`），业务代码无感知。
+正文与二进制之所以从元数据表拆出去：`docs` 会在启动时整表载入内存（万级文档只占几 MB），正文按需从 `docBodies` 取，避免启动时把整库正文读进内存。
+
+`App.Storage.init()` 负责打开数据库；首次启动会把旧版 `docs-kb:*` localStorage 键一次性迁入并清除。**从 v3 升级到 v4 时**，`onupgradeneeded` 会把旧 `docs.body` 搬到 `docBodies`、把旧 `assets.bytes`（或 `dataUrl` 解码后）搬到 `assetBlobs`，迁移在单个事务内完成。若浏览器禁用 IndexedDB，降级为 localStorage 的异步兼容层（前缀 `docs-kb:idb:`），业务代码无感知；该降级路径容量约 5MB，写满时会在控制台告警而不是静默丢弃。
 
 ## 1. 仓库路径约定
 
@@ -69,7 +75,7 @@ DocsStore.serialize(meta)        // meta 需含 title/tags/updatedAt/deviceId/bo
 
 ## 3. 本地文档记录（DocumentRecord）
 
-持久化在 IndexedDB `docs` 仓库（keyPath = `path`）；内存中 `DocsStore.docs` 是以路径为 key 的对象：
+持久化在 IndexedDB `docs` 仓库（keyPath = `path`）；内存中 `DocsStore.docs` 是以路径为 key 的对象。**记录本身不含正文**，正文在 `docBodies` 仓库里单独存：
 
 ```js
 {
@@ -77,7 +83,6 @@ DocsStore.serialize(meta)        // meta 需含 title/tags/updatedAt/deviceId/bo
     path: "docs/guide/readme.md",
     title: "指南",
     tags: ["入门"],
-    body: "# 正文\n...",
     updatedAt: 1764230400000,
     deviceId: "dev-a1b2c3d4",
     sha: "a1b2c3...",        // GitHub blob sha，乐观锁用
@@ -89,6 +94,14 @@ DocsStore.serialize(meta)        // meta 需含 title/tags/updatedAt/deviceId/bo
   }
 }
 ```
+
+正文单独一张表（`docBodies`，keyPath = `path`）：
+
+```js
+{ path: "docs/guide/readme.md", body: "# 正文\n...", updatedAt: 1764230400000 }
+```
+
+读取正文一律走 `await store.getBody(path)`，只取缓存时用 `store.peekBody(path)`（未载入返回 `null`）。`DocsStore` 用 LRU 只保留最近 40 篇正文在内存，超出即淘汰，淘汰后 `getBody` 会重新读盘。需要正文的调用方（编辑器、导出、推送、冲突弹窗）都必须按需异步取，**不要直接读 `doc.body`**。
 
 关键字段语义：
 
@@ -247,6 +260,8 @@ TTL 常量：
 | 指定 `ref` 的历史版本 | 0（内容不可变，命中后永久缓存） |
 
 限流状态由 `getLimits()` 暴露：`remaining`、`resetAt`、`pausedUntil`、`queued`、`inflight`。
+
+缓存有硬上限，防止长年使用把内存与磁盘撑爆：**最多 300 条、合计 8MB**（`CACHE_MAX_ENTRIES` / `CACHE_MAX_BYTES`），超出时按 `fetchedAt` 从最旧开始淘汰，淘汰会同步删除 IndexedDB 记录。大文件正文走 raw 通道时**不写缓存**（`getFile` / `getBinary` 的 raw 回退路径带 `cache: false`），否则几 MB 的正文会把缓存撑满。
 
 ## 11. 设置对象
 

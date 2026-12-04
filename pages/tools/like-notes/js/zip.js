@@ -108,6 +108,10 @@
 
   /** entries: [{ name: string, data: Uint8Array|ArrayBuffer|string, date?: Date }] */
   function create(entries) {
+    // 本实现不写 ZIP64：条目数与偏移都用 32/16 位字段，超出会被静默截断成坏包
+    if (entries.length > 0xffff) {
+      return Promise.reject(new Error('条目数超过 ' + 0xffff + '，暂不支持打包为单个 ZIP（可改按文件夹分批导出）'));
+    }
     var useDeflate = deflateSupported();
     var locals = [];
     var central = [];
@@ -177,6 +181,10 @@
         central.push(cd);
 
         offset += local.length + body.length;
+        // 单个 ZIP 的中央目录偏移是 32 位，累计超过 4GB 会写出坏包
+        if (offset > 0xffffffff) {
+          throw new Error('导出内容超过 4GB，单个 ZIP 无法容纳（可改按文件夹分批导出）');
+        }
         return next();
       });
     }

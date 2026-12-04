@@ -20,29 +20,65 @@
   var MAX_INFLIGHT = 3;
   var MAX_RETRIES = 2;
   var DEFAULT_TIMEOUT = 30 * 1000;
+  // 响应缓存的容量上限：条数 + 估算体积，超出按最久未写入淘汰
+  var CACHE_MAX_ENTRIES = 300;
+  var CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
   // 响应缓存为所有客户端实例共享，落 IndexedDB 的 apiCache 仓库。
   var appStorage = global.App && global.App.Storage;
   var apiCache = {};
+  var cacheBytes = 0;
   var cacheReady = null;
   var cacheWrites = Promise.resolve();
+
+  /** 粗略估算一条缓存记录的体积（JSON 字节数），用于容量淘汰 */
+  function estimateBytes(record) {
+    if (!record) return 0;
+    var data = record.data;
+    if (typeof data === 'string') return data.length + 64;
+    try { return JSON.stringify(data).length + 64; } catch (e) { return 64; }
+  }
 
   function loadApiCache() {
     if (!cacheReady) {
       cacheReady = (appStorage ? appStorage.init() : Promise.resolve()).then(function () {
         return appStorage ? appStorage.getAll('apiCache') : Promise.resolve([]);
       }).then(function (records) {
+        cacheBytes = 0;
         (records || []).forEach(function (record) {
           if (record && record.key) {
-            apiCache[record.key] = {
+            var entry = {
               data: record.data, etag: record.etag || null, fetchedAt: record.fetchedAt || 0
             };
+            apiCache[record.key] = entry;
+            cacheBytes += estimateBytes(entry);
           }
         });
+        // 上次遗留的超额缓存，启动时清一次
+        evictCache();
         return apiCache;
       }).catch(function () { return apiCache; });
     }
     return cacheReady;
+  }
+
+  /** 按容量上限淘汰最久未写入的缓存记录（模块级，供启动与写入共用） */
+  function evictCache() {
+    var keys = Object.keys(apiCache);
+    if (keys.length <= CACHE_MAX_ENTRIES && cacheBytes <= CACHE_MAX_BYTES) return;
+    keys.sort(function (a, b) {
+      return (apiCache[a].fetchedAt || 0) - (apiCache[b].fetchedAt || 0);
+    });
+    var index = 0;
+    while (index < keys.length &&
+      (keys.length - index > CACHE_MAX_ENTRIES || cacheBytes > CACHE_MAX_BYTES)) {
+      var key = keys[index++];
+      cacheBytes -= estimateBytes(apiCache[key]);
+      delete apiCache[key];
+      queueCacheWrite((function (k) {
+        return function () { return appStorage.del('apiCache', k); };
+      })(key));
+    }
   }
 
   function queueCacheWrite(task) {
@@ -152,13 +188,18 @@
   };
 
   GitHubDocs.prototype._cachePut = function (key, data, etag) {
+    var previous = apiCache[key];
+    if (previous) cacheBytes -= estimateBytes(previous);
     var record = { data: data, etag: etag || null, fetchedAt: now() };
     apiCache[key] = record;
+    cacheBytes += estimateBytes(record);
     queueCacheWrite(function () { return appStorage.put('apiCache', key, record); });
+    evictCache();
   };
 
   GitHubDocs.prototype._cacheDrop = function (key) {
     if (apiCache[key]) {
+      cacheBytes -= estimateBytes(apiCache[key]);
       delete apiCache[key];
       queueCacheWrite(function () { return appStorage.del('apiCache', key); });
     }
@@ -166,7 +207,10 @@
 
   GitHubDocs.prototype._cacheDropPrefix = function (prefix) {
     var keys = Object.keys(apiCache).filter(function (key) { return key.indexOf(prefix) === 0; });
-    keys.forEach(function (key) { delete apiCache[key]; });
+    keys.forEach(function (key) {
+      cacheBytes -= estimateBytes(apiCache[key]);
+      delete apiCache[key];
+    });
     if (keys.length) {
       queueCacheWrite(function () {
         return Promise.all(keys.map(function (key) { return appStorage.del('apiCache', key); }));
@@ -248,10 +292,12 @@
   GitHubDocs.prototype._request = function (task) {
     var self = this;
     var headers = {
-      'Accept': 'application/vnd.github+json',
-      'Authorization': 'Bearer ' + this.token,
+      'Accept': task.accept || 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28'
     };
+    // 未配置 token 时不带 Authorization 头：空 token 会被 GitHub 判为 401，
+    // 而公开仓库匿名请求本来就能用（限流更低）。
+    if (this.token) headers['Authorization'] = 'Bearer ' + this.token;
     Object.keys(task.headers || {}).forEach(function (key) {
       headers[key] = task.headers[key];
     });
@@ -304,6 +350,16 @@
           }
         } else if (res.status === 404) {
           err.message = '资源不存在（仓库、分支或文件）';
+        } else if (res.status === 413 || res.status === 422) {
+          err.code = 'UNPROCESSABLE';
+          // contents API 的 413/422 基本是「文件超出大小上限」；Git Data 通道的 422
+          // 多是 ref 非快进或 tree 冲突，必须分开提示，否则会把并发写入误报成文件过大。
+          if (task.path.indexOf('/contents/') >= 0) {
+            err.message = '文件过大，GitHub contents API 拒绝了本次写入';
+            err.tooLarge = true;
+          } else {
+            err.message = 'GitHub 拒绝了本次请求（422）';
+          }
         } else if (res.status >= 500) {
           err.retryable = true;
           err.retryAfter = 1000;
@@ -314,12 +370,27 @@
             if (/git repository is empty/i.test(body.message)) {
               err.code = 'EMPTY_REPO';
               err.message = '仓库为空，正在自动创建初始提交';
+            } else if (err.status === 422 && /fast.?forward/i.test(body.message)) {
+              // 提交期间分支被推进：不是数据错误，重新取 head 后在最新树上重放即可
+              err.code = 'NON_FAST_FORWARD';
+              err.message = '远端有新提交，正在合并后重试';
             } else {
               err.message += '：' + body.message;
             }
           }
           throw err;
         }, function () { throw err; });
+      }
+      // raw 媒体类型返回的是文件正文本身（text/plain 或二进制流），不是 JSON
+      if (task.raw === 'text') {
+        return res.text().then(function (text) {
+          return { status: res.status, data: text, etag: res.headers.get('etag') || null };
+        });
+      }
+      if (task.raw === 'bytes') {
+        return res.arrayBuffer().then(function (buffer) {
+          return { status: res.status, data: new Uint8Array(buffer), etag: res.headers.get('etag') || null };
+        });
       }
       return res.json().then(function (data) {
         return { status: res.status, data: data, etag: res.headers.get('etag') || null };
@@ -367,6 +438,8 @@
   GitHubDocs.prototype._get = function (path, options) {
     options = options || {};
     var self = this;
+    // raw 读取返回的是完整正文/二进制，进缓存会撑爆内存，一律直连不缓存
+    if (options.raw) options.cache = false;
     var key = 'GET ' + path + (options.force ? ' !force' : '');
     if (this._dedupe[key]) return this._dedupe[key];
 
@@ -383,7 +456,13 @@
     var stale = options.cache === false ? null : this._cacheGet(cacheKey, 0);
     var headers = {};
     if (stale && stale.etag) headers['If-None-Match'] = stale.etag;
-    var promise = this._enqueue({ path: path, method: 'GET', headers: headers }).then(function (res) {
+    var task = { path: path, method: 'GET', headers: headers };
+    // raw 读取绕过 JSON 解析：大文件只能走 raw，contents API 对 >1MB 返回空 content
+    if (options.raw) {
+      task.raw = options.raw;
+      task.accept = options.raw === 'bytes' ? 'application/vnd.github.raw' : 'application/vnd.github.raw';
+    }
+    var promise = this._enqueue(task).then(function (res) {
       if (res.status === 304 && stale) {
         self._cachePut(cacheKey, stale.data, stale.etag);
         return { status: 304, data: stale.data, etag: stale.etag, fromCache: true };
@@ -552,21 +631,40 @@
     var self = this;
     var ref = options.ref || this.branch;
     var path = this._apiPath(relPath) + '?ref=' + enc(ref);
-    return this._get(path, {
-      ttl: options.ref ? 0 : DEFAULT_TTL,
-      force: !!options.force
-    }).then(function (res) {
-      if (!res.data || !res.data.content) return null;
+    var cacheOptions = { ttl: options.ref ? 0 : DEFAULT_TTL, force: !!options.force };
+    return this._get(path, cacheOptions).then(function (res) {
+      if (!res.data || typeof res.data !== 'object') return null;
+      var meta = res.data;
+      // 超过 1MB 的文件，contents API 只回元数据（content 为空、encoding 为 none），
+      // 必须再走一次 raw 才能拿到正文；否则会被误判成「文件不存在」。
+      // 空文件是合法情况（size 为 0），直接返回空串，不必回源。
+      if (meta.size === 0) {
+        return { path: relPath, content: '', sha: meta.sha, etag: res.etag, fromCache: !!res.fromCache };
+      }
+      if (!meta.content || meta.encoding === 'none') {
+        return self._getFileRaw(relPath, ref).then(function (text) {
+          return { path: relPath, content: text, sha: meta.sha, etag: res.etag, fromCache: false, raw: true };
+        });
+      }
+      if (meta.encoding && meta.encoding !== 'base64') return null;
       return {
         path: relPath,
-        content: b64decode(res.data.content),
-        sha: res.data.sha,
+        content: b64decode(meta.content),
+        sha: meta.sha,
         etag: res.etag,
         fromCache: !!res.fromCache
       };
     }).catch(function (err) {
       if (err.status === 404) return null;
       throw err;
+    });
+  };
+
+  /** 走 raw 媒体类型读取正文，用于超过 1MB、contents API 不返回 content 的文件 */
+  GitHubDocs.prototype._getFileRaw = function (relPath, ref) {
+    var path = this._apiPath(relPath) + '?ref=' + enc(ref || this.branch);
+    return this._get(path, { raw: 'text', cache: false, force: true }).then(function (res) {
+      return typeof res.data === 'string' ? res.data : '';
     });
   };
 
@@ -647,29 +745,56 @@
     return this.getFile(relPath, { ref: sha });
   };
 
-  /** 读取二进制资源（图片等），返回 dataUrl，可直接用于 Markdown 预览 */
+  /**
+   * 读取二进制资源（图片等），返回 bytes 与 mime。
+   * 不再顺手拼 dataUrl：大图拼一次 base64 会多占一倍内存，
+   * 需要 dataUrl 的调用方（预览）自己按需转换即可。
+   */
   GitHubDocs.prototype.getBinary = function (relPath, options) {
     options = options || {};
     var self = this;
     var ref = options.ref || this.branch;
+    var mime = guessMime(relPath);
     var path = this._apiPath(relPath) + '?ref=' + enc(ref);
     return this._get(path, {
       ttl: options.ref ? 0 : DEFAULT_TTL,
       force: !!options.force
     }).then(function (res) {
-      if (!res.data || !res.data.content) return null;
-      var bytes = base64ToBytes(res.data.content);
+      if (!res.data || typeof res.data !== 'object') return null;
+      var meta = res.data;
+      if (meta.size === 0) {
+        return { path: relPath, bytes: new Uint8Array(0), mime: mime, sha: meta.sha, etag: res.etag, fromCache: !!res.fromCache };
+      }
+      // 大于 1MB 的二进制同样没有 content，改用 raw 直接取字节流
+      if (!meta.content || meta.encoding === 'none') {
+        return self._getBinaryRaw(relPath, ref).then(function (bytes) {
+          return {
+            path: relPath, bytes: bytes, mime: mime,
+            sha: meta.sha, etag: res.etag, fromCache: false, raw: true
+          };
+        });
+      }
       return {
         path: relPath,
-        bytes: bytes,
-        dataUrl: bytesToDataUrl(bytes, guessMime(relPath)),
-        sha: res.data.sha,
+        bytes: base64ToBytes(meta.content),
+        mime: mime,
+        sha: meta.sha,
         etag: res.etag,
         fromCache: !!res.fromCache
       };
     }).catch(function (err) {
       if (err.status === 404) return null;
       throw err;
+    });
+  };
+
+  /** 走 raw 媒体类型读取二进制，用于超过 1MB 的资源文件 */
+  GitHubDocs.prototype._getBinaryRaw = function (relPath, ref) {
+    var path = this._apiPath(relPath) + '?ref=' + enc(ref || this.branch);
+    return this._get(path, { raw: 'bytes', cache: false, force: true }).then(function (res) {
+      if (res.data instanceof Uint8Array) return res.data;
+      if (res.data && res.data.byteLength !== undefined) return new Uint8Array(res.data);
+      return new Uint8Array(0);
     });
   };
 
@@ -700,15 +825,224 @@
       self.invalidateDoc(relPath);
       self.invalidateTree();
       var payload = res.data || {};
+      // 不再回传 dataUrl：上传大图时那会额外造一份 base64 字符串，
+      // 调用方都只需要成功与否，二进制已经在调用方手里。
       return {
         sha: payload.content && payload.content.sha || null,
         commit: payload.commit || null,
-        dataUrl: bytesToDataUrl(bytes, mime || guessMime(relPath))
+        bytes: bytes,
+        mime: mime || guessMime(relPath)
       };
     }
     return send().then(done).catch(function (err) {
       if (err.code !== 'EMPTY_REPO') throw err;
       return self._bootstrapEmptyRepo().then(function () { return send().then(done); });
+    });
+  };
+
+  // ---------- Git Data API：批量提交与大文件写入 ----------
+  // contents API 对单文件写入有平台限制（大文件会被拒绝，且一次只能提交一个文件）。
+  // Git Data 通道没有这个门槛：blob → tree → commit → ref 快进，一次提交可携带多个文件，
+  // 单文件上限提高到 100MB。代价是 tree 提交不会像 contents API 那样用 sha 校验冲突，
+  // 所以调用前必须先比对远端 sha（见 remoteShas），否则会静默覆盖别人的提交。
+
+  GitHubDocs.prototype._gitBase = function () {
+    return '/repos/' + enc(this.owner) + '/' + enc(this.repo) + '/git';
+  };
+
+  /** 分支头：{commitSha, treeSha}；分支还没有提交时抛 EMPTY_REPO，由上层初始化 */
+  GitHubDocs.prototype._headCommit = function () {
+    var self = this;
+    function emptyError() {
+      var err = new Error('分支还没有任何提交');
+      err.code = 'EMPTY_REPO';
+      err.status = 409;
+      return err;
+    }
+    var refPath = this._gitBase() + '/ref/heads/' + enc(this.branch);
+    return this._get(refPath, { cache: false, ttl: 0 }).then(function (res) {
+      var sha = res.data && res.data.object && res.data.object.sha;
+      if (!sha) throw emptyError();
+      return self._get(self._gitBase() + '/commits/' + enc(sha), { cache: false, ttl: 0 })
+        .then(function (commit) {
+          var tree = commit.data && commit.data.tree && commit.data.tree.sha;
+          if (!tree) throw emptyError();
+          return { commitSha: sha, treeSha: tree };
+        });
+    }).catch(function (err) {
+      // 空仓库返回 409；分支名写错也返回 404。两种情况都交给 _bootstrapEmptyRepo 兜底，
+      // 真正的仓库/权限错误会在初始化那一步以更准确的文案抛出来。
+      if (err.code === 'EMPTY_REPO' || err.status === 404 || err.status === 409) throw emptyError();
+      throw err;
+    });
+  };
+
+  /** 保证分支可用：空仓库先写初始提交再返回 head */
+  GitHubDocs.prototype._ensureBranch = function () {
+    var self = this;
+    return this._headCommit().catch(function (err) {
+      if (err.code !== 'EMPTY_REPO') throw err;
+      return self._bootstrapEmptyRepo().then(function () { return self._headCommit(); });
+    });
+  };
+
+  /** 上传单个 blob，返回 sha。content 为文本；binary 为 true 时按字节处理 */
+  GitHubDocs.prototype.putBlob = function (content, binary) {
+    var base64 = binary ? bytesToBase64(content) : b64encode(content);
+    return this._enqueue({
+      method: 'POST',
+      path: this._gitBase() + '/blobs',
+      headers: { 'Content-Type': 'application/json' },
+      body: { content: base64, encoding: 'base64' }
+    }).then(function (res) {
+      var sha = res.data && res.data.sha;
+      if (!sha) {
+        var err = new Error('blob 上传成功但未返回 sha');
+        err.retryable = true;
+        throw err;
+      }
+      return sha;
+    });
+  };
+
+  /** 读分支 tree 里每个文件的 blob sha（相对 rootDir），用于提交前发现外部改动 */
+  GitHubDocs.prototype.remoteShas = function () {
+    var self = this;
+    var path = this._gitBase() + '/trees/' + enc(this.branch) + '?recursive=1';
+    return this._get(path, { cache: false, ttl: 0 }).then(function (res) {
+      var data = res.data || {};
+      var prefix = self.rootDir ? self.rootDir + '/' : '';
+      var shas = {};
+      (data.tree || []).forEach(function (item) {
+        if (item.type !== 'blob' || !item.path) return;
+        if (prefix && item.path.indexOf(prefix) !== 0) return;
+        shas[prefix ? item.path.slice(prefix.length) : item.path] = item.sha;
+      });
+      return { shas: shas, truncated: !!data.truncated };
+    }).catch(function (err) {
+      if (err.code === 'EMPTY_REPO' || err.status === 404 || err.status === 409) {
+        return { shas: {}, truncated: false };
+      }
+      throw err;
+    });
+  };
+
+  /** 只读一个文件的 blob sha，用于 tree 被截断（超大仓库）时逐个核对 */
+  GitHubDocs.prototype.statFile = function (relPath) {
+    var path = this._apiPath(relPath) + '?ref=' + enc(this.branch);
+    return this._get(path, { ttl: 0, cache: false }).then(function (res) {
+      var meta = res.data;
+      if (!meta || Array.isArray(meta)) return null;
+      return { sha: meta.sha, size: meta.size || 0 };
+    }).catch(function (err) {
+      if (err.status === 404) return null;
+      throw err;
+    });
+  };
+
+  /**
+   * 批量提交：把 entries 合并成一次 commit。
+   * entries: [{ path, text, delete? }]  path 相对 rootDir；delete 为 true 表示删除
+   * options: { message, maxAttempts }
+   * 返回 { commitSha, files: [{path, sha}], deleted: [path], failures: [{path, error}] }
+   * 单个 blob 失败只进 failures，不影响同批其它文件——万级文件同步不能一错全停。
+   */
+  GitHubDocs.prototype.commitBatch = function (entries, options) {
+    options = options || {};
+    var self = this;
+    var prefix = this.rootDir ? this.rootDir + '/' : '';
+    var message = options.message || 'docs: sync';
+    var maxAttempts = options.maxAttempts || 3;
+
+    function fullPath(rel) {
+      return prefix + String(rel).replace(/^\/+/, '');
+    }
+
+    function uploadBlobs() {
+      var uploaded = [];
+      var failures = [];
+      return entries.reduce(function (chain, entry) {
+        return chain.then(function () {
+          var rel = String(entry.path);
+          if (entry.delete) {
+            uploaded.push({ rel: rel, path: fullPath(rel), sha: null });
+            return null;
+          }
+          return self.putBlob(entry.bytes || entry.text, !!entry.bytes).then(function (sha) {
+            uploaded.push({ rel: rel, path: fullPath(rel), sha: sha });
+          }, function (err) {
+            failures.push({ path: rel, error: err });
+          });
+        });
+      }, Promise.resolve()).then(function () {
+        return { uploaded: uploaded, failures: failures };
+      });
+    }
+
+    function commitOnce(uploaded) {
+      var tree = uploaded.map(function (item) {
+        // sha 为 null 表示删除该路径（GitHub tree API 的删除语义）
+        return { path: item.path, mode: '100644', type: 'blob', sha: item.sha };
+      });
+      var json = { 'Content-Type': 'application/json' };
+      return self._headCommit().then(function (head) {
+        return self._enqueue({
+          method: 'POST',
+          path: self._gitBase() + '/trees',
+          headers: json,
+          body: { base_tree: head.treeSha, tree: tree }
+        }).then(function (res) {
+          var treeSha = res.data && res.data.sha;
+          if (!treeSha) throw new Error('创建 tree 失败：未返回 sha');
+          return self._enqueue({
+            method: 'POST',
+            path: self._gitBase() + '/commits',
+            headers: json,
+            body: { message: message, tree: treeSha, parents: [head.commitSha] }
+          }).then(function (commitRes) {
+            var commitSha = commitRes.data && commitRes.data.sha;
+            if (!commitSha) throw new Error('创建 commit 失败：未返回 sha');
+            return self._enqueue({
+              method: 'PATCH',
+              path: self._gitBase() + '/refs/heads/' + enc(self.branch),
+              headers: json,
+              body: { sha: commitSha, force: false }
+            }).then(function () {
+              return { commitSha: commitSha, treeSha: treeSha };
+            });
+          });
+        });
+      });
+    }
+
+    function attempt(uploaded, times) {
+      return commitOnce(uploaded).catch(function (err) {
+        // 上传期间有人提交：重取 head 后在最新树上重放，blob 已存在不必重传
+        if (err.code === 'NON_FAST_FORWARD' && times < maxAttempts) {
+          self.onLog('远端有新提交，已在最新版本上重新提交（' + times + '/' + maxAttempts + '）');
+          return attempt(uploaded, times + 1);
+        }
+        throw err;
+      });
+    }
+
+    return this._ensureBranch().then(function () {
+      return uploadBlobs();
+    }).then(function (out) {
+      var result = {
+        commitSha: null,
+        files: out.uploaded.filter(function (i) { return i.sha; }).map(function (i) { return { path: i.rel, sha: i.sha }; }),
+        deleted: out.uploaded.filter(function (i) { return !i.sha; }).map(function (i) { return i.rel; }),
+        failures: out.failures
+      };
+      if (!out.uploaded.length) return result;
+      return attempt(out.uploaded, 1).then(function (info) {
+        result.commitSha = info.commitSha;
+        // 提交后本地缓存里的 blob sha 全部过期，统一作废
+        out.uploaded.forEach(function (item) { self.invalidateDoc(item.rel); });
+        self.invalidateTree();
+        return result;
+      });
     });
   };
 

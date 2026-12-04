@@ -7,10 +7,22 @@
   var el = UI.el;
 
   function create(ctx, mount) {
-    var state = { query: '' };
+    var state = { query: '', bodyHits: {}, searchToken: 0 };
+    var searchTimer = null;
+    var SEARCH_DEBOUNCE = 180;
     var searchInput = UI.input({
       placeholder: ctx.t('explorer.searchPlaceholder'),
-      onInput: function (e) { state.query = e.target.value.trim().toLowerCase(); renderTree(); }
+      onInput: function (e) {
+        var value = e.target.value.trim().toLowerCase();
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () {
+          searchTimer = null;
+          state.query = value;
+          if (!value) state.bodyHits = {};
+          renderTree();
+          if (value) searchBodies(value);
+        }, SEARCH_DEBOUNCE);
+      }
     });
     searchInput.setAttribute('data-i18n-placeholder', 'explorer.searchPlaceholder');
     var treeHost = el('div', { class: 'tree' });
@@ -112,8 +124,26 @@
 
     function matches(doc) {
       if (!state.query) return true;
-      var hay = [doc.title, doc.path, (doc.tags || []).join(' '), doc.body || ''].join(' ').toLowerCase();
+      // 正文不常驻内存：先只匹配元数据，命中不了的再看全文搜索的结果表
+      if (state.bodyHits[doc.path]) return true;
+      var hay = [doc.title, doc.path, (doc.tags || []).join(' ')].join(' ').toLowerCase();
       return hay.indexOf(state.query) >= 0;
+    }
+
+    // 全文搜索：流式扫描正文仓库，只记命中路径，避免把全文堆进内存
+    function searchBodies(query) {
+      var token = ++state.searchToken;
+      var storage = ctx.storage;
+      if (!storage || !storage.scan) return;
+      var hits = {};
+      storage.scan('docBodies', function (record) {
+        if (String(record.body || '').toLowerCase().indexOf(query) >= 0) hits[record.path] = true;
+      }).then(function () {
+        // 用户又改了关键字：丢弃这次的结果，避免旧结果覆盖新搜索
+        if (token !== state.searchToken || state.query !== query) return;
+        state.bodyHits = hits;
+        renderTree();
+      }).catch(function () {});
     }
 
     function buildTree() {
@@ -162,7 +192,9 @@
       }).filter(matches);
       var docs = ctx.store.list().filter(matches);
       var files = docs.concat(assets);
-      var hasFolders = (ctx.folders || []).length > 0 || Object.keys(buildTree().children).length > 0;
+      // 整棵树只构建一次：万级文件时重复构建会明显拖慢每次重绘
+      var tree = state.query ? null : buildTree();
+      var hasFolders = (ctx.folders || []).length > 0 || (tree && Object.keys(tree.children).length > 0);
       if (!files.length && (state.query || !hasFolders)) {
         treeHost.appendChild(UI.empty('search', state.query ? ctx.t('explorer.noMatch') : ctx.t('explorer.empty')));
         return;
@@ -172,7 +204,7 @@
         files.forEach(function (file) { treeHost.appendChild(file.asset ? assetNode(file) : docNode(file)); });
         return;
       }
-      renderFolder(buildTree(), treeHost, true);
+      renderFolder(tree, treeHost, true);
     }
 
     function renderFolder(node, host, isRoot) {

@@ -1,14 +1,20 @@
 /**
  * Storage - IndexedDB 存储层（零依赖）
  *
- * 数据库 docs-kb，版本 3，对象仓库：
- *   docs         keyPath=path   文档记录（含 body / conflict / remote）
+ * 数据库 docs-kb，版本 4，对象仓库：
+ *   docs         keyPath=path   文档元数据（标题/标签/时间/sha/冲突，不含正文）
+ *   docBodies    keyPath=path   文档正文（按需读取，避免启动时全量进内存）
  *   pending      keyPath=path   待同步队列
  *   folders      keyPath=path   文件夹占位
  *   kv           keyPath=key    设置、绑定、tree、deviceId 等单值
  *   apiCache     keyPath=key    GitHub GET 响应缓存
- *   assets       keyPath=path   本地资源（图片 / 附件）
+ *   assets       keyPath=path   本地资源元数据（mime/size，不含二进制）
+ *   assetBlobs   keyPath=path   本地资源二进制
  *   assetPending keyPath=path   待上传到 GitHub 的资源路径队列
+ *   assetDeletes keyPath=path   待删除的远端资源路径队列
+ *
+ * v3 → v4 升级会把 docs.body 搬到 docBodies、assets.bytes 搬到 assetBlobs，
+ * 让「列目录 / 启动」只读元数据，万级文档时内存占用与首屏时间都可控。
  *
  * 首次启动会把旧版 localStorage 数据迁移到 IndexedDB 并清除旧键。
  * 若浏览器禁用 IndexedDB（例如某些 file:// 环境），自动降级为
@@ -19,14 +25,16 @@
   var App = global.App = global.App || {};
 
   var DB_NAME = 'docs-kb';
-  var DB_VERSION = 3;
+  var DB_VERSION = 4;
   var STORES = {
     docs: 'path',
+    docBodies: 'path',
     pending: 'path',
     folders: 'path',
     kv: 'key',
     apiCache: 'key',
     assets: 'path',
+    assetBlobs: 'path',
     assetPending: 'path',
     assetDeletes: 'path'
   };
@@ -63,18 +71,94 @@
       var request;
       try { request = global.indexedDB.open(DB_NAME, DB_VERSION); }
       catch (e) { reject(e); return; }
-      request.onupgradeneeded = function () {
+      request.onupgradeneeded = function (event) {
         var database = request.result;
+        var transaction = request.transaction;
+        var from = event.oldVersion || 0;
         Object.keys(STORES).forEach(function (name) {
           if (!database.objectStoreNames.contains(name)) {
             database.createObjectStore(name, { keyPath: STORES[name] });
           }
         });
+        // v3 → v4：把正文与二进制从元数据记录里拆出去，老用户升级后不丢内容
+        if (from > 0 && from < 4 && transaction) {
+          splitBodiesAndBlobs(transaction);
+        }
       };
       request.onsuccess = function () { resolve(request.result); };
       request.onerror = function () { reject(request.error || new Error('IndexedDB open failed')); };
       request.onblocked = function () { reject(new Error('IndexedDB blocked')); };
     });
+  }
+
+  /**
+   * 把 data: URL 解成 Uint8Array；解不出来返回 null。
+   * 只用于 v4 迁移，迁移后存储里不再保留 dataUrl。
+   */
+  function decodeDataUrl(dataUrl) {
+    try {
+      if (typeof dataUrl !== 'string') return null;
+      var comma = dataUrl.indexOf(',');
+      if (comma < 0 || dataUrl.indexOf('base64') < 0) return null;
+      var binary = global.atob(dataUrl.slice(comma + 1));
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * 在升级事务里完成 docs.body → docBodies、assets.bytes → assetBlobs 的搬迁。
+   * 迁移完成后元数据记录不再带正文，读取侧据此可以只加载元数据。
+   */
+  function splitBodiesAndBlobs(transaction) {
+    try {
+      var docsStore = transaction.objectStore('docs');
+      var bodiesStore = transaction.objectStore('docBodies');
+      var docsCursor = docsStore.openCursor();
+      docsCursor.onsuccess = function () {
+        var cursor = docsCursor.result;
+        if (!cursor) return;
+        var record = cursor.value;
+        if (record && typeof record === 'object' && Object.prototype.hasOwnProperty.call(record, 'body')) {
+          var path = record.path;
+          var body = record.body;
+          if (path) {
+            bodiesStore.put({ path: path, body: body == null ? '' : String(body), updatedAt: record.updatedAt || 0 });
+          }
+          delete record.body;
+          cursor.update(record);
+        }
+        cursor.continue();
+      };
+
+      var assetsStore = transaction.objectStore('assets');
+      var blobsStore = transaction.objectStore('assetBlobs');
+      var assetsCursor = assetsStore.openCursor();
+      assetsCursor.onsuccess = function () {
+        var cursor = assetsCursor.result;
+        if (!cursor) return;
+        var record = cursor.value;
+        if (record && typeof record === 'object' &&
+            (record.bytes || record.dataUrl)) {
+          var path = record.path;
+          // 老记录多数同时存了 bytes 与 dataUrl；万一只有 dataUrl（历史导入路径），
+          // 这里就地解码成 bytes，避免迁移后把唯一的一份二进制删掉
+          var bytes = record.bytes || decodeDataUrl(record.dataUrl);
+          if (path && bytes) blobsStore.put({ path: path, bytes: bytes });
+          if (record.dataUrl) delete record.dataUrl;
+          if (record.bytes) delete record.bytes;
+          record.hasBlob = !!(path && bytes);
+          cursor.update(record);
+        }
+        cursor.continue();
+      };
+    } catch (e) {
+      // 升级期间任何异常都不应让整个数据库打不开：老记录仍在，读取侧做了兼容回退
+      if (global.console) console.warn('[Storage] v4 迁移失败，保留旧结构:', e && e.message);
+    }
   }
 
   function requestPromise(request) {
@@ -183,6 +267,34 @@
       return Promise.resolve(fallbackGetAll(store));
     },
 
+    /** 流式扫描：不把整表堆进内存，逐条回调（用于全文搜索这类大表遍历） */
+    scan: function (store, onRecord) {
+      if (!STORES[store]) return Promise.resolve(0);
+      if (backend === 'indexeddb' && db) {
+        return new Promise(function (resolve, reject) {
+          var count = 0;
+          var transaction;
+          try { transaction = db.transaction(store, 'readonly'); }
+          catch (e) { reject(e); return; }
+          var request = transaction.objectStore(store).openCursor();
+          request.onsuccess = function () {
+            var cursor = request.result;
+            if (!cursor) return;
+            count++;
+            try { onRecord(cursor.value); } catch (e) { /* 单条异常不中断扫描 */ }
+            cursor.continue();
+          };
+          request.onerror = function () { reject(request.error || new Error('IndexedDB cursor failed')); };
+          transaction.oncomplete = function () { resolve(count); };
+        });
+      }
+      var list = fallbackGetAll(store);
+      list.forEach(function (record) {
+        try { onRecord(record); } catch (e) { /* ignore */ }
+      });
+      return Promise.resolve(list.length);
+    },
+
     put: function (store, key, value) {
       return Storage.putMany(store, [{ key: key, value: value }]);
     },
@@ -223,7 +335,11 @@
           record = Object.assign({}, record);
           record[STORES[store]] = entry.key;
         }
-        try { storage.setItem(fallbackKey(store, entry.key), JSON.stringify(record)); } catch (e) { /* 容量不足时忽略 */ }
+        try { storage.setItem(fallbackKey(store, entry.key), JSON.stringify(record)); }
+        catch (e) {
+          // 降级后端容量只有 ~5MB，写不进去时至少让用户看见，而不是静默丢数据
+          if (global.console) console.warn('[Storage] localStorage 写入失败（可能容量不足）：' + store + '/' + entry.key);
+        }
       });
       return Promise.resolve();
     },
@@ -293,11 +409,19 @@
 
       var docs = legacyJSON(LEGACY.docs);
       if (docs && typeof docs === 'object') {
-        queue('docs', Object.keys(docs).map(function (path) {
+        var metaEntries = [];
+        var bodyEntries = [];
+        Object.keys(docs).forEach(function (path) {
           var doc = docs[path] || {};
           if (!doc.path) doc.path = path;
-          return { key: path, value: doc };
-        }));
+          if (Object.prototype.hasOwnProperty.call(doc, 'body')) {
+            bodyEntries.push({ key: path, value: { path: path, body: doc.body == null ? '' : String(doc.body), updatedAt: doc.updatedAt || 0 } });
+            delete doc.body;
+          }
+          metaEntries.push({ key: path, value: doc });
+        });
+        queue('docs', metaEntries);
+        queue('docBodies', bodyEntries);
       }
       var pending = legacyJSON(LEGACY.pending);
       if (pending && typeof pending === 'object') {
