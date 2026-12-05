@@ -204,19 +204,31 @@ function checkFile(file) {
       var sc4 = scopeAt(i4);
       var target = sc4;
       if (t4.value === 'var') { while (target.parent) target = target.parent; }
+      // 一条 var 可能声明多个名字：var a = f(x), b = y —— 逗号后面的名字也要算声明，
+      // 否则 a 被当成参数名、b 被当成未声明，全是误报
+      var depth4 = 0;
+      var expectName = true;
       for (var k4 = i4 + 1; k4 < n; k4++) {
         var tk4 = tokens[k4];
-        if (tk4.type === 'id' && tk4.value !== 'function' && tk4.value !== 'in' && tk4.value !== 'of') {
+        if (tk4.type === 'punct') {
+          if (tk4.value === '(' || tk4.value === '[' || tk4.value === '{') { depth4++; continue; }
+          if (tk4.value === ')' || tk4.value === ']' || tk4.value === '}') {
+            if (depth4 === 0) break;
+            depth4--;
+            continue;
+          }
+          if (depth4 === 0) {
+            if (tk4.value === ',') { expectName = true; continue; }
+            if (tk4.value === ';') break;
+            if (tk4.value === '=') { expectName = false; continue; }
+          }
+          continue;
+        }
+        if (expectName && tk4.type === 'id') {
           target.vars.add(tk4.value);
           declIdx.add(k4);
-          // 解构 { a, b }
-          if (tokens[k4 + 1] && tokens[k4 + 1].value === ':') { /* 别名 */ }
+          expectName = false;
         }
-        if (tk4.type === 'punct' && (tk4.value === '=' || tk4.value === ';' || tk4.value === ',')) {
-          if (tk4.value !== ',') break;
-          if (tk4.value === ',' && tokens[k4 + 1] && tokens[k4 + 1].type === 'punct' && tokens[k4 + 1].value === '{') break;
-        }
-        if (tk4.type === 'punct' && (tk4.value === '}' || tk4.value === ')')) break;
       }
     }
     if (t4.value === 'function' && tokens[i4 + 1] && tokens[i4 + 1].type === 'id') {
@@ -275,13 +287,36 @@ function checkFile(file) {
   return problems;
 }
 
+var ROOT = path.resolve(__dirname, '../..');
+
+/** 不传参数时扫描全部前端脚本，传了参数就只查指定的几个文件 */
+function collectSources() {
+  var files = [];
+  (function walk(dir) {
+    fs.readdirSync(dir, { withFileTypes: true }).forEach(function (entry) {
+      var full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.js$/.test(entry.name)) files.push(full);
+    });
+  })(path.join(ROOT, 'js'));
+  if (fs.existsSync(path.join(ROOT, 'sw.js'))) files.push(path.join(ROOT, 'sw.js'));
+  return files;
+}
+
 var files = process.argv.slice(2);
+if (!files.length) files = collectSources();
+
 var total = 0;
 files.forEach(function (f) {
   var problems = checkFile(f);
   if (problems.length) {
-    console.log('--- ' + f);
-    problems.forEach(function (p) { console.log('  ' + p.line + ': ' + p.name); total++; });
+    console.log('  --- ' + path.relative(ROOT, f).replace(/\\/g, '/'));
+    problems.forEach(function (p) { console.log('    ' + p.line + ': ' + p.name); total++; });
   }
 });
-console.log(total ? '疑似未声明标识符 ' + total + ' 处' : '未发现未声明标识符');
+if (total) {
+  console.log('  疑似未声明标识符 ' + total + ' 处');
+  process.exit(1);
+}
+console.log('  PASS 未发现未声明标识符（' + files.length + ' 个文件）');
+process.exit(0);

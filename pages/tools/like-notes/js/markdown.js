@@ -202,5 +202,24 @@
     return { html: html.join('\n'), toc: toc };
   }
 
-  global.Markdown = { render: render, escapeHtml: escapeHtml };
+  // 只扫标题行的大纲提取：大文档下用它替代整篇渲染。
+  // 不做行内解析、不生成 HTML，代价近似线性，源码模式刷新大纲时不再卡主线程。
+  function outline(source) {
+    var lines = String(source == null ? '' : source).replace(/\r\n?/g, '\n').split('\n');
+    var toc = [];
+    var used = {};
+    var inFence = false;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (/^\s*```/.test(line)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      var heading = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (!heading) continue;
+      var plain = heading[2].replace(/[*_`~]/g, '').trim();
+      toc.push({ level: heading[1].length, text: plain, id: slug(plain, used) });
+    }
+    return toc;
+  }
+
+  global.Markdown = { render: render, outline: outline, escapeHtml: escapeHtml };
 })(window);

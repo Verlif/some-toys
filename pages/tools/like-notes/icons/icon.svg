@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="知识库">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.42" y2="0.58">
+      <stop offset="0" stop-color="#6d7bfb"/>
+      <stop offset="1" stop-color="#4353d6"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.16" cy="0.10" r="0.78">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.10"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0.028"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="115.2" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="115.2" fill="url(#glow)"/>
+  <g fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="23.55"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M156.16 256.0 H268.8"/>
+    <path d="M268.8 130.56 V381.44"/>
+    <path d="M268.8 130.56 H366.08"/>
+    <path d="M268.8 381.44 H366.08"/>
+  </g>
+  <g fill="#fff">
+    <path d="M125.75 205.31 H184.55 L206.85 227.61 V286.41 A20.28 20.28 0 0 1 186.57 306.69 H125.75 A20.28 20.28 0 0 1 105.47 286.41 V225.59 A20.28 20.28 0 0 1 125.75 205.31 Z"/>
+    <path d="M335.67 79.87 H394.47 L416.77 102.17 V160.97 A20.28 20.28 0 0 1 396.49 181.25 H335.67 A20.28 20.28 0 0 1 315.39 160.97 V100.15 A20.28 20.28 0 0 1 335.67 79.87 Z"/>
+    <path d="M335.67 330.75 H394.47 L416.77 353.05 V411.85 A20.28 20.28 0 0 1 396.49 432.13 H335.67 A20.28 20.28 0 0 1 315.39 411.85 V351.03 A20.28 20.28 0 0 1 335.67 330.75 Z"/>
+  </g>
+</svg>

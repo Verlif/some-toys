@@ -7,9 +7,19 @@
   var el = UI.el;
 
   function create(ctx, mount) {
-    var state = { query: '', bodyHits: {}, searchToken: 0 };
+    // bodyHits: 路径 -> { snippet }，只存命中的摘要，正文不常驻内存
+    // collapsed: 已折叠的文件夹路径。以前靠 .tree-children.hidden 记状态，拍平渲染后必须单独存
+    var state = { query: '', bodyHits: {}, searchToken: 0, searchCache: [], collapsed: {} };
+    // 虚拟滚动：只渲染视口内的行。行高必须固定，否则窗口边界会和真实布局漂移
+    var view = { rows: [], rowH: 30, start: -1, end: -1 };
+    var ROW_H = 30;
+    var ROW_H_SNIPPET = 44; // 搜索摘要要占两行
+    var OVERSCAN = 8;
     var searchTimer = null;
     var SEARCH_DEBOUNCE = 180;
+    var SEARCH_CACHE_LIMIT = 6;
+    var SEARCH_PROGRESS_STEP = 200;
+    var SEARCH_RENDER_INTERVAL = 400;
     var searchInput = UI.input({
       placeholder: ctx.t('explorer.searchPlaceholder'),
       onInput: function (e) {
@@ -18,7 +28,11 @@
         searchTimer = setTimeout(function () {
           searchTimer = null;
           state.query = value;
-          if (!value) state.bodyHits = {};
+          if (!value) {
+            state.searchToken++; // 清空关键字时取消还跑着的正文扫描
+            state.bodyHits = {};
+            hideProgress();
+          }
           renderTree();
           if (value) searchBodies(value);
         }, SEARCH_DEBOUNCE);
@@ -33,6 +47,7 @@
     treeHost.addEventListener('drop', function (e) {
       handleFilesDrop(e, '');
     });
+    var progressLine = el('div', { class: 'search-progress', hidden: true });
     var heading = el('h2', { text: ctx.t('explorer.title') });
     heading.setAttribute('data-i18n', 'explorer.title');
     var header = el('div', { class: 'sidebar-header' }, [
@@ -46,7 +61,8 @@
           withI18n(UI.iconButton('refresh', { small: true, title: ctx.t('header.sync'), onClick: function () { ctx.syncNow(); } }), 'header.sync')
         ])
       ]),
-      el('div', { class: 'sidebar-search' }, [UI.icon('search'), searchInput])
+      el('div', { class: 'sidebar-search' }, [UI.icon('search'), searchInput]),
+      progressLine
     ]);
     var root = el('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: '0' } }, [
       header,
@@ -54,6 +70,21 @@
     ]);
     mount.innerHTML = '';
     mount.appendChild(root);
+
+    // 滚动时只换窗口里的那几十行；用 rAF 合并同一帧内的多次滚动事件
+    var scroller = root.querySelector('.sidebar-scroll');
+    var rafId = 0;
+    function scheduleWindow() {
+      if (rafId) return;
+      var raf = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+      rafId = raf(function () { rafId = 0; renderWindow(); });
+    }
+    if (scroller) scroller.addEventListener('scroll', scheduleWindow, { passive: true });
+    window.addEventListener('resize', scheduleWindow);
+    // 侧边栏宽度/高度变化（移动端展开、窗口缩放）后要按新视口重算窗口
+    if (scroller && typeof window.ResizeObserver === 'function') {
+      new window.ResizeObserver(function () { scheduleWindow(); }).observe(scroller);
+    }
 
     function withI18n(node, key) {
       node.setAttribute('data-i18n-title', key);
@@ -130,20 +161,76 @@
       return hay.indexOf(state.query) >= 0;
     }
 
-    // 全文搜索：流式扫描正文仓库，只记命中路径，避免把全文堆进内存
+    // 全文搜索：标题/标签先在内存里即时命中，正文再流式分片扫描；
+    // 扫到一半就把已有结果画出来，用户改关键字时立刻放弃旧扫描。
     function searchBodies(query) {
       var token = ++state.searchToken;
       var storage = ctx.storage;
+      var cached = cachedHits(query);
+      if (cached) {
+        state.bodyHits = cached;
+        hideProgress();
+        renderTree();
+        return;
+      }
       if (!storage || !storage.scan) return;
       var hits = {};
+      var scanned = 0;
+      var lastDraw = 0;
+      state.bodyHits = hits;
+      showProgress(0);
       storage.scan('docBodies', function (record) {
-        if (String(record.body || '').toLowerCase().indexOf(query) >= 0) hits[record.path] = true;
+        if (token !== state.searchToken) return false; // 关键字变了，剩下的不用再读
+        scanned++;
+        var body = String(record.body || '');
+        if (body.toLowerCase().indexOf(query) >= 0) hits[record.path] = { snippet: snippetOf(body, query) };
+        if (scanned % SEARCH_PROGRESS_STEP === 0) {
+          var now = Date.now();
+          if (now - lastDraw >= SEARCH_RENDER_INTERVAL) {
+            lastDraw = now;
+            showProgress(scanned);
+            renderTree();
+          }
+        }
+        return true;
       }).then(function () {
         // 用户又改了关键字：丢弃这次的结果，避免旧结果覆盖新搜索
         if (token !== state.searchToken || state.query !== query) return;
         state.bodyHits = hits;
+        rememberHits(query, hits);
+        hideProgress();
         renderTree();
-      }).catch(function () {});
+      }).catch(function () {
+        if (token === state.searchToken) hideProgress();
+      });
+    }
+
+    function snippetOf(body, query) {
+      var plan = App.SearchPlan;
+      return plan && plan.makeSnippet ? plan.makeSnippet(body, query, 90) : '';
+    }
+
+    function showProgress(count) {
+      progressLine.hidden = false;
+      progressLine.textContent = ctx.t('explorer.searching', { count: count });
+    }
+
+    function hideProgress() {
+      progressLine.hidden = true;
+      progressLine.textContent = '';
+    }
+
+    function cachedHits(query) {
+      for (var i = 0; i < state.searchCache.length; i++) {
+        if (state.searchCache[i].query === query) return state.searchCache[i].hits;
+      }
+      return null;
+    }
+
+    function rememberHits(query, hits) {
+      state.searchCache = state.searchCache.filter(function (entry) { return entry.query !== query; });
+      state.searchCache.unshift({ query: query, hits: hits });
+      if (state.searchCache.length > SEARCH_CACHE_LIMIT) state.searchCache.length = SEARCH_CACHE_LIMIT;
     }
 
     function buildTree() {
@@ -186,39 +273,71 @@
     }
 
     function renderTree() {
-      treeHost.innerHTML = '';
       var assets = (ctx.assets ? ctx.assets() : []).map(function (a) {
         return { path: a.path, asset: true, mime: a.mime };
       }).filter(matches);
       var docs = ctx.store.list().filter(matches);
       var files = docs.concat(assets);
-      // 整棵树只构建一次：万级文件时重复构建会明显拖慢每次重绘
-      var tree = state.query ? null : buildTree();
-      var hasFolders = (ctx.folders || []).length > 0 || (tree && Object.keys(tree.children).length > 0);
+      var hasFolders = (ctx.folders || []).length > 0;
       if (!files.length && (state.query || !hasFolders)) {
+        view.rows = [];
+        treeHost.innerHTML = '';
+        treeHost.style.height = '';
         treeHost.appendChild(UI.empty('search', state.query ? ctx.t('explorer.noMatch') : ctx.t('explorer.empty')));
         return;
       }
+      // 搜索时平铺命中结果，平时按折叠状态拍平整棵树；两种都把行交给窗口渲染
       if (state.query) {
         files.sort(function (a, b) { return a.path.localeCompare(b.path); });
-        files.forEach(function (file) { treeHost.appendChild(file.asset ? assetNode(file) : docNode(file)); });
-        return;
+        view.rows = App.TreePlan.rowsFromFiles(files);
+      } else {
+        view.rows = App.TreePlan.flatten(buildTree(), state.collapsed);
       }
-      renderFolder(tree, treeHost, true);
+      view.rowH = state.query ? ROW_H_SNIPPET : ROW_H;
+      view.start = -1;
+      view.end = -1;
+      treeHost.style.height = (view.rows.length * view.rowH) + 'px';
+      renderWindow(true);
+      // 首次渲染时容器可能还没完成布局（clientHeight 为 0），下一轮按真实高度再算一次窗口
+      setTimeout(function () { renderWindow(); }, 0);
     }
 
-    function renderFolder(node, host, isRoot) {
-      Object.keys(node.children).sort().forEach(function (name) {
-        host.appendChild(folderNode(node.children[name]));
-      });
-      node.files.slice().sort(function (a, b) { return a.path.localeCompare(b.path); }).forEach(function (file) {
-        host.appendChild(file.asset ? assetNode(file) : docNode(file));
-      });
+    // 只把 [start, end) 这些行插进 DOM：绝对定位 + 行号算 top，行高固定所以不会漂
+    function renderWindow(force) {
+      if (!view.rows.length) return; // 空状态提示由 renderTree 负责，别被滚动事件清掉
+      var range = App.TreePlan.visibleRange(
+        scroller ? scroller.scrollTop : 0,
+        scroller ? scroller.clientHeight : 0,
+        view.rowH,
+        view.rows.length,
+        OVERSCAN
+      );
+      if (!force && range.start === view.start && range.end === view.end) return;
+      view.start = range.start;
+      view.end = range.end;
+      // 清空期间容器高度会短暂归零，浏览器可能把 scrollTop 钳到 0，重画完要放回去
+      var keepScroll = scroller ? scroller.scrollTop : 0;
+      treeHost.innerHTML = '';
+      for (var i = range.start; i < range.end; i++) {
+        var row = view.rows[i];
+        var item = row.kind === 'folder' ? folderRow(row) : (row.kind === 'asset' ? assetNode(row.file) : docNode(row.file));
+        item.style.position = 'absolute';
+        item.style.left = '0';
+        item.style.right = '0';
+        item.style.top = (i * view.rowH) + 'px';
+        item.style.height = view.rowH + 'px';
+        item.style.paddingLeft = (7 + row.depth * 14) + 'px';
+        // 层级指引线按深度递给 CSS（::before 画竖线），让文件夹归属一眼可见
+        item.style.setProperty('--depth', row.depth);
+        treeHost.appendChild(item);
+      }
+      if (scroller && scroller.scrollTop !== keepScroll) scroller.scrollTop = keepScroll;
     }
 
-    function folderNode(node) {
-      var children = el('div', { class: 'tree-children' });
-      var toggle = el('span', { class: 'tree-toggle', text: '▾' });
+    function folderRow(row) {
+      var node = row.node;
+      var folded = !!state.collapsed[node.path];
+      var toggle = el('span', { class: 'tree-toggle', text: folded ? '▸' : '▾' });
       var item = el('div', { class: 'tree-item', dataset: { path: node.path, type: 'folder' } }, [
         toggle, UI.icon('folder'), el('span', { class: 'tree-label', text: node.name }),
         folderMeta(node),
@@ -227,8 +346,9 @@
         ])
       ]);
       item.addEventListener('click', function () {
-        children.hidden = !children.hidden;
-        toggle.textContent = children.hidden ? '▸' : '▾';
+        if (state.collapsed[node.path]) delete state.collapsed[node.path];
+        else state.collapsed[node.path] = true;
+        renderTree();
       });
       item.addEventListener('contextmenu', function (e) { e.preventDefault(); folderMenu(e, node); });
       item.addEventListener('dragover', function (e) {
@@ -248,8 +368,7 @@
         var path = e.dataTransfer.getData('text/plain');
         if (path && path.indexOf(node.path + '/') !== 0) ctx.moveDoc(path, node.path + '/' + path.split('/').pop());
       });
-      renderFolder(node, children, false);
-      return el('div', {}, [item, children]);
+      return item;
     }
 
     function folderMeta(node) {
@@ -283,6 +402,9 @@
     function docNode(doc) {
       var label = el('span', { class: 'tree-label' + nameStatusClass(doc), text: basename(doc.path) });
       if (doc.conflict) label.appendChild(UI.badge(ctx.t('editor.conflict'), 'warn'));
+      var text = el('div', { class: 'tree-text' }, [label]);
+      var hit = state.query ? state.bodyHits[doc.path] : null;
+      if (hit && hit.snippet) text.appendChild(el('span', { class: 'tree-snippet', text: hit.snippet }));
       var item = el('div', {
         class: 'tree-item' + (ctx.activePath && ctx.activePath() === doc.path ? ' active' : ''),
         dataset: { path: doc.path, type: 'doc' }, draggable: true,
@@ -290,7 +412,7 @@
         onContextmenu: function (e) { e.preventDefault(); docMenu(e, doc); },
         onDragstart: function (e) { e.dataTransfer.setData('text/plain', doc.path); e.dataTransfer.effectAllowed = 'move'; }
       }, [
-        UI.icon('file'), label,
+        UI.icon('file'), text,
         el('span', { class: 'tree-actions' }, [
           UI.iconButton('more', { small: true, title: ctx.t('common.rename'), onClick: function (e) { e.stopPropagation(); docMenu(e, doc); } })
         ])
@@ -363,24 +485,9 @@
     }
 
     function refresh() {
-      // 重建目录树会替换 DOM，先记住滚动位置和文件夹展开状态，刷新后原样恢复
-      var scroller = treeHost.parentElement;
+      // 折叠状态已存在 state.collapsed 里，这里只需要保住滚动位置
       var scrollTop = scroller ? scroller.scrollTop : 0;
-      var collapsed = {};
-      Array.prototype.forEach.call(treeHost.querySelectorAll('.tree-item[data-type="folder"]'), function (item) {
-        var children = item.nextElementSibling;
-        if (children && children.classList.contains('tree-children') && children.hidden) {
-          collapsed[item.getAttribute('data-path')] = true;
-        }
-      });
       renderTree();
-      Array.prototype.forEach.call(treeHost.querySelectorAll('.tree-item[data-type="folder"]'), function (item) {
-        if (!collapsed[item.getAttribute('data-path')]) return;
-        var children = item.nextElementSibling;
-        if (children && children.classList.contains('tree-children')) children.hidden = true;
-        var toggle = item.querySelector('.tree-toggle');
-        if (toggle) toggle.textContent = '▸';
-      });
       if (scroller) scroller.scrollTop = scrollTop;
     }
     refresh();

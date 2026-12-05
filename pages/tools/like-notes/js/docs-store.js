@@ -66,6 +66,8 @@
   function DocsStore(options) {
     options = options || {};
     this.onChange = options.onChange || function () {};
+    // 落盘失败时的回调（配额写满等），由 app.js 接管提示；null 表示只打 console
+    this.onWriteError = null;
     this.docs = {};
     this.pending = {};
     this.tree = { map: {}, fetchedAt: 0 };
@@ -193,6 +195,10 @@
     var self = this;
     this._writes = this._writes.then(task).catch(function (err) {
       if (global.console) console.warn('[DocsStore] 写入失败:', err && err.message);
+      // 交给上层提示：以前这里只打一行 console.warn，用户看到的是「保存了但内容没变」
+      if (typeof self.onWriteError === 'function') {
+        try { self.onWriteError(err); } catch (e) { /* 提示本身失败不能再拖垮写队列 */ }
+      }
     });
     return this._writes;
   };

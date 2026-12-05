@@ -47,8 +47,40 @@
     return conflicts;
   }
 
+  /**
+   * 二进制资产的分批：同时受「个数」和「总字节」两个上限约束。
+   * 单个就超过字节预算的文件仍然单独成批——总得让它有机会上传，
+   * 而不是因为超预算被永远跳过。
+   */
+  function groupAssets(items, maxCount, maxBytes, sizeOf) {
+    var out = [];
+    if (!items || !items.length) return out;
+    var count = Math.floor(Number(maxCount));
+    if (!isFinite(count) || count <= 0) count = Infinity;
+    var budget = Math.floor(Number(maxBytes));
+    if (!isFinite(budget) || budget <= 0) budget = Infinity;
+    var weigh = typeof sizeOf === 'function' ? sizeOf : function (item) {
+      return (item && item.bytes && item.bytes.length) || 0;
+    };
+    var current = [];
+    var used = 0;
+    items.forEach(function (item) {
+      var size = Math.max(0, Number(weigh(item)) || 0);
+      if (current.length && (current.length >= count || used + size > budget)) {
+        out.push(current);
+        current = [];
+        used = 0;
+      }
+      current.push(item);
+      used += size;
+    });
+    if (current.length) out.push(current);
+    return out;
+  }
+
   App.PushPlan = {
     chunk: chunk,
-    classifyConflicts: classifyConflicts
+    classifyConflicts: classifyConflicts,
+    groupAssets: groupAssets
   };
 })(window);

@@ -19,8 +19,10 @@
     theme: 'light', locale: 'zh-CN', fontSize: 14, tabSize: 2,
     autoSave: true, autoSync: false, autoSyncDelay: 10,
     defaultMode: 'split', showToolbar: true, showOutline: true,
-    lineNumbers: true, wordWrap: true, spellCheck: false,
+    lineNumbers: true, wordWrap: true, spellCheck: false, syntaxHighlight: true,
     previewSyncScroll: true, autoCloseBrackets: true, smartList: true, fontFamily: 'mono',
+    // 快捷键覆盖表：动作 id → 键位；空字符串表示用户主动关闭该动作的快捷键
+    shortcuts: {},
     sidebarWidth: 272, outlineWidth: 236,
     maxFetch: 40, maxRetries: 2, requestTimeout: 30, syncTimeout: 120,
     // 内部兼容标记：旧版本默认关闭括号补全，升级后首次加载时迁移一次
@@ -119,6 +121,64 @@
 
   function toast(message, type) { UI.toast(message, type); }
 
+  // ---- 全局兜底：没被接住的异常也要让用户看见，而不是只躺在控制台 ----
+  var lastErrorSig = '';
+  var lastErrorAt = 0;
+  /** 从堆栈里挑出第一个本项目文件位置，方便直接把「在哪一行」报给用户 */
+  function errorLocation(err) {
+    var stack = String((err && err.stack) || '');
+    var lines = stack.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var match = /((?:[A-Za-z0-9_\-./]+\.js|sw\.js):\d+:\d+)/.exec(lines[i]);
+      if (match) return match[1];
+    }
+    return '';
+  }
+  function reportUnexpectedError(err, source) {
+    var message = String((err && err.message) || err || 'unknown');
+    var location = errorLocation(err);
+    if (global.console) console.error('[app] 未捕获的异常（' + source + '）：', err);
+    try {
+      log(t('log.unexpectedError', { msg: message }) + (location ? '（' + location + '）' : ''));
+      // 同一个错误 5 秒内只弹一次，避免在渲染循环里刷屏
+      var sig = String((err && err.stack) || message);
+      var now = Date.now();
+      if (sig === lastErrorSig && now - lastErrorAt < 5000) return;
+      lastErrorSig = sig;
+      lastErrorAt = now;
+      toast(t('toast.unexpectedError', { msg: message }), 'danger');
+    } catch (e) { /* 兜底逻辑自己出错时保持沉默，别制造二次异常 */ }
+  }
+  if (global.addEventListener) {
+    global.addEventListener('error', function (event) {
+      // 图片/脚本加载失败也会走到这里，但没有 error 对象，这类不该打扰用户
+      if (!event || !event.error) return;
+      reportUnexpectedError(event.error, 'error');
+    });
+    global.addEventListener('unhandledrejection', function (event) {
+      reportUnexpectedError(event && event.reason, 'unhandledrejection');
+    });
+  }
+
+  /**
+   * 还有没写进本地的改动吗。
+   * 关标签页/刷新时用它拦一下：自动保存关掉时，这是最后一道防线。
+   */
+  function hasUnsavedDocs() {
+    for (var path in state.dirty) {
+      if (Object.prototype.hasOwnProperty.call(state.dirty, path) && state.dirty[path]) return true;
+    }
+    return false;
+  }
+  if (global.addEventListener) {
+    global.addEventListener('beforeunload', function (event) {
+      if (!hasUnsavedDocs()) return;
+      event.preventDefault();
+      event.returnValue = '';
+      return '';
+    });
+  }
+
   function hasLocalChanges() {
     return !!(store && store.pending && Object.keys(store.pending).length > 0) ||
       state.pendingAssets.length > 0 || state.pendingAssetDeletes.length > 0;
@@ -195,8 +255,12 @@
       editor.root.classList.toggle('no-word-wrap', state.settings.wordWrap === false);
       // 折行/字体/字号/行号显示变化后，行号列需要按新的排版重新测量
       if (editor.refreshLineNumbers) editor.refreshLineNumbers();
+      if (editor.refreshHighlight) editor.refreshHighlight();
       var toolbar = editor.root.querySelector('.editor-toolbar');
       if (toolbar) toolbar.style.display = state.settings.showToolbar === false ? 'none' : '';
+      // 快捷键改动后按钮提示要同步（设置里改绑/清除都走 applySettings）
+      if (editor.refreshToolbarHints) editor.refreshToolbarHints();
+      if (editor.refreshSyncToggle) editor.refreshSyncToggle();
     }
   }
 
@@ -936,11 +1000,11 @@
   }
 
   function deleteAsset(path) {
-    if (!findAsset(path)) return;
-    UI.confirm(t('explorer.confirmDeleteAsset', { name: String(path).split('/').pop() }), {
+    if (!findAsset(path)) return Promise.resolve(false);
+    return UI.confirm(t('explorer.confirmDeleteAsset', { name: String(path).split('/').pop() }), {
       title: t('explorer.deleteAsset'), okLabel: t('common.delete'), danger: true
     }).then(function (yes) {
-      if (!yes) return;
+      if (!yes) return false;
       var chain = Promise.resolve();
       if (storage) {
         chain = chain.then(function () {
@@ -962,7 +1026,40 @@
         updateStatus();
         scheduleAutoSync();
         toast(t('toast.deleted', { name: String(path).split('/').pop() }), 'ok');
+        return true;
       });
+    });
+  }
+
+  // 设置里「引用资源」批量清理未引用资产：不逐个弹确认，删完只刷新一次目录树
+  function deleteAssets(paths) {
+    var list = (Array.isArray(paths) ? paths : []).filter(function (path) { return !!findAsset(path); });
+    if (!list.length) return Promise.resolve(0);
+    var chain = Promise.resolve();
+    if (storage) {
+      chain = chain.then(function () {
+        return Promise.all(list.map(function (path) {
+          return Promise.all([
+            storage.del('assets', path),
+            storage.del('assetBlobs', path),
+            storage.del('assetPending', path)
+          ]);
+        }));
+      });
+    }
+    return chain.then(function () {
+      list.forEach(function (path) {
+        state.assets = state.assets.filter(function (a) { return a && a.path !== path; });
+        var index = state.pendingAssets.indexOf(path);
+        if (index >= 0) state.pendingAssets.splice(index, 1);
+      });
+      return Promise.all(list.map(function (path) { return queueAssetDelete(path); }));
+    }).then(function () {
+      return refreshAssetsAndExplorer();
+    }).then(function () {
+      updateStatus();
+      scheduleAutoSync();
+      return list.length;
     });
   }
 
@@ -1605,41 +1702,128 @@
     return pullFromRemote({ force: force === undefined ? true : !!force, push: true });
   }
 
+  function assetName(path) { return String(path).split('/').pop(); }
+
+  /** 单个资产上传成功后的收尾：出队、清标记、回写 blob sha（下次同步就不必重下） */
+  function finishAssetUpload(path, sha) {
+    var index = state.pendingAssets.indexOf(path);
+    if (index >= 0) state.pendingAssets.splice(index, 1);
+    if (!storage) return Promise.resolve();
+    var tasks = [storage.del('assetPending', path)];
+    if (sha) {
+      tasks.push(storage.get('assets', path).then(function (record) {
+        if (!record) return null;
+        record.sha = sha;
+        return storage.put('assets', path, record);
+      }).catch(function () { return null; }));
+    }
+    return Promise.all(tasks);
+  }
+
+  function finishAssetDelete(path) {
+    var index = state.pendingAssetDeletes.indexOf(path);
+    if (index >= 0) state.pendingAssetDeletes.splice(index, 1);
+    return storage ? storage.del('assetDeletes', path) : Promise.resolve();
+  }
+
+  /** 删除远端资产：先确认远端确实有，再合并成批删（tree 的 sha:null 语义） */
+  function pushAssetDeletes(paths, failures) {
+    if (!paths.length) return Promise.resolve();
+    var checked = [];
+    var chain = Promise.resolve();
+    paths.forEach(function (path) {
+      chain = chain.then(function () {
+        return client.statFile(path).then(function (meta) {
+          checked.push({ path: path, exists: !!meta });
+        }).catch(function (err) {
+          failures.push({ path: path, error: err });
+        });
+      });
+    });
+    return chain.then(function () {
+      var gone = checked.filter(function (item) { return !item.exists; });
+      var real = checked.filter(function (item) { return item.exists; });
+      // 远端本来就没有：本地清掉待删标记即可
+      return Promise.all(gone.map(function (item) { return finishAssetDelete(item.path); })).then(function () {
+        var seq = Promise.resolve();
+        App.PushPlan.chunk(real, PUSH_BATCH_SIZE).forEach(function (batch) {
+          seq = seq.then(function () {
+            var message = batch.length === 1
+              ? 'docs: delete ' + assetName(batch[0].path)
+              : 'docs: delete ' + batch.length + ' assets';
+            return client.commitBatch(batch.map(function (item) {
+              return { path: item.path, delete: true };
+            }), { message: message }).then(function () {
+              return Promise.all(batch.map(function (item) { return finishAssetDelete(item.path); }));
+            }).catch(function (err) {
+              batch.forEach(function (item) { failures.push({ path: item.path, error: err }); });
+            });
+          });
+        });
+        return seq;
+      });
+    });
+  }
+
   function pushPendingAssets() {
     if (!state.pendingAssets.length && !state.pendingAssetDeletes.length) return Promise.resolve();
     if (!client || !state.binding.owner || !state.binding.repo || !state.binding.token || state.offline) return Promise.resolve();
-    var chain = Promise.resolve();
-    state.pendingAssets.slice().forEach(function (path) {
-      chain = chain.then(function () {
-        if (!storage) return;
-        return storage.get('assets', path).then(function (record) {
-          if (!record) return storage.del('assetPending', path);
-          var mime = record.mime || mimeForPath(path);
-          // 二进制存在 assetBlobs，按需读出再上传
-          return getAssetBytes(path).then(function (bytes) {
-            return client.putBinary(path, bytes, 'docs: upload ' + String(path).split('/').pop(), null, mime)
-              .then(function () { return storage.del('assetPending', path); });
+
+    var failures = [];
+    var uploads = state.pendingAssets.slice();
+    var deletes = state.pendingAssetDeletes.slice();
+
+    function reportFailures() {
+      if (!failures.length) return;
+      var first = failures[0];
+      var msg = String((first.error && first.error.message) || first.error || '');
+      log(t('log.assetPushFail', { count: failures.length, msg: msg }));
+      toast(t('toast.assetPushFail', { count: failures.length }), 'warn');
+    }
+
+    // 1. 读出待上传的字节：单条读失败只影响它自己，不会卡住整个队列
+    return Promise.all(uploads.map(function (path) {
+      return getAssetBytes(path).then(function (bytes) {
+        if (!bytes || !bytes.length) return { path: path, missing: true };
+        return { path: path, bytes: bytes };
+      }).catch(function (err) {
+        failures.push({ path: path, error: err });
+        return null;
+      });
+    })).then(function (loaded) {
+      var missing = loaded.filter(function (item) { return item && item.missing; });
+      var entries = loaded.filter(function (item) { return item && item.bytes; });
+      // 本地已经没有正文的，直接出队，不占后续批次
+      return Promise.all(missing.map(function (item) { return finishAssetUpload(item.path, null); }))
+        .then(function () {
+          // 2. 分批提交；批与批互相隔离，一批失败不影响后面的批次
+          var chain = Promise.resolve();
+          App.PushPlan.groupAssets(entries, ASSET_BATCH_COUNT, ASSET_BATCH_BYTES).forEach(function (batch) {
+            chain = chain.then(function () {
+              var message = batch.length === 1
+                ? 'docs: upload ' + assetName(batch[0].path)
+                : 'docs: upload ' + batch.length + ' assets';
+              return client.commitBatch(batch.map(function (item) {
+                return { path: item.path, bytes: item.bytes };
+              }), { message: message }).then(function (result) {
+                (result.failures || []).forEach(function (f) { failures.push(f); });
+                var shas = {};
+                (result.files || []).forEach(function (file) { shas[file.path] = file.sha; });
+                return Promise.all(batch.map(function (item) {
+                  // 只有真正进了 tree 的文件才算成功，失败的留在队列里等下次
+                  if (!Object.prototype.hasOwnProperty.call(shas, item.path)) return null;
+                  return finishAssetUpload(item.path, shas[item.path]);
+                }));
+              }).catch(function (err) {
+                batch.forEach(function (item) { failures.push({ path: item.path, error: err }); });
+              });
+            });
           });
+          return chain;
         });
-      }).then(function () {
-        var index = state.pendingAssets.indexOf(path);
-        if (index >= 0) state.pendingAssets.splice(index, 1);
-      });
-    });
-    state.pendingAssetDeletes.slice().forEach(function (path) {
-      chain = chain.then(function () {
-        return client.getFile(path, { force: true }).then(function (remote) {
-          if (!remote) return;
-          return client.deleteFile(path, 'docs: delete ' + path, remote.sha);
-        }).then(function () {
-          return storage ? storage.del('assetDeletes', path) : null;
-        });
-      }).then(function () {
-        var index = state.pendingAssetDeletes.indexOf(path);
-        if (index >= 0) state.pendingAssetDeletes.splice(index, 1);
-      });
-    });
-    return chain;
+    }).then(function () {
+      return pushAssetDeletes(deletes, failures);
+    }).then(reportFailures);
   }
 
   // 每批合并成一次提交。GitHub 对单次 tree/commit 的条目数没有硬上限，
@@ -1647,6 +1831,10 @@
   var PUSH_BATCH_SIZE = 100;
   // 待推送文件少于这个数量时逐项回查远端 sha：一次递归读 tree 在超大仓库要几十秒
   var STAT_PATH_LIMIT = 20;
+  // 资产（图片/附件）按「个数 + 总字节」双上限分批：GitHub 的 contents API 单次写入
+  // 超过 1MB 会被拒，所以资产统一走 Git Data 批量提交，6MB 是单次请求体积的安全值。
+  var ASSET_BATCH_COUNT = 10;
+  var ASSET_BATCH_BYTES = 6 * 1024 * 1024;
 
   /** 把冲突项逐个拉回远端正文，交给现有的冲突流程处理，返回这些 path */
   function isolatePushConflicts(conflicts) {
@@ -2302,7 +2490,7 @@
       bytesToDataUrl: bytesToDataUrl, storage: storage,
       uploadFiles: uploadFiles, downloadDoc: downloadDoc,
       assets: function () { return state.assets; },
-      previewAsset: previewAsset, downloadAsset: downloadAsset, deleteAsset: deleteAsset,
+      previewAsset: previewAsset, downloadAsset: downloadAsset, deleteAsset: deleteAsset, deleteAssets: deleteAssets,
       refreshAssets: refreshAssetsAndExplorer,
       exportFolder: exportArchive, importFolder: importArchive,
       exportAll: function () { exportArchive(''); },
@@ -2318,7 +2506,35 @@
       showHistory: showHistory, syncNow: syncNow, refreshExplorer: refreshExplorer
     };
 
+    // PWA 刷新前要知道「现在能不能直接重载」：编辑器里有未保存改动时必须先问用户
+    global.App.Runtime = {
+      hasUnsaved: function () {
+        for (var path in state.dirty) {
+          if (state.dirty[path]) return true;
+        }
+        return false;
+      },
+      saveActive: function () {
+        if (state.activePath && isDirty(state.activePath)) saveActive(true);
+      }
+    };
+
     store = new DocsStore({ onChange: function () { updateStatus(); } });
+    // 落盘失败（多半是配额写满）必须让用户看见，否则就是「以为保存了其实没有」
+    var lastStorageWarnAt = 0;
+    store.onWriteError = function (err) {
+      var now = Date.now();
+      if (now - lastStorageWarnAt < 8000) return;
+      lastStorageWarnAt = now;
+      var msg = String((err && err.message) || '');
+      if (err && err.quota) {
+        log(t('log.storageFull', { msg: msg }));
+        toast(t('toast.storageFull'), 'danger');
+      } else {
+        log(t('log.storageWriteFail', { msg: msg }));
+        toast(t('toast.storageWriteFail'), 'warn');
+      }
+    };
     client = createClient();
     ctx.store = store;
     Object.defineProperty(ctx, 'client', { get: function () { return client; }, configurable: true });
@@ -2374,6 +2590,9 @@
       if (editor) editor.renderPreview();
       // 折行开关的提示文案随语言切换刷新
       if (editor && editor.refreshLineNumbers) editor.refreshLineNumbers();
+      // 工具栏提示里拼了快捷键，语言切换时要一并重建
+      if (editor && editor.refreshToolbarHints) editor.refreshToolbarHints();
+      if (editor && editor.refreshSyncToggle) editor.refreshSyncToggle();
     });
 
     document.getElementById('logToggle').addEventListener('click', function () {
@@ -2381,9 +2600,48 @@
       if (!dom.logPanel.hidden) dom.logPanel.textContent = state.logs.join('\n');
     });
     document.addEventListener('keydown', function (e) {
-      var mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openCommandPalette(); }
-      if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveActive(); }
+      // 输入法组合期与已经被别的处理逻辑消费掉的事件不再接管
+      if (e.defaultPrevented || e.isComposing || e.key === 'Process') return;
+      var Plan = App.ShortcutPlan;
+      if (!Plan) return;
+      var bindings = Plan.resolve(state.settings);
+      // 重做的第二套习惯键位 Ctrl+Y：只在重做仍是默认 Ctrl+Shift+Z 时生效，用户改绑后不再抢这个组合
+      if (bindings.redo === 'mod+shift+z' && editor && editor.isFocused() && Plan.matches(e, 'mod+y')) {
+        e.preventDefault();
+        editor.redo();
+        return;
+      }
+      var ids = Object.keys(bindings);
+      for (var i = 0; i < ids.length; i++) {
+        var id = ids[i];
+        var spec = bindings[id];
+        if (!spec || !Plan.matches(e, spec)) continue;
+        var def = Plan.defById(id);
+        if (!def) continue;
+        // 编辑器命令只在光标位于正文编辑框时接管，其他场景留给浏览器和输入框
+        if (def.scope === 'editor' && !(editor && editor.isFocused())) continue;
+        if (id === 'save') { e.preventDefault(); saveActive(); return; }
+        if (id === 'palette') { e.preventDefault(); openCommandPalette(); return; }
+        if (id === 'toggleMode') {
+          if (!editor) continue;
+          e.preventDefault();
+          editor.setMode(editor.mode() === 'split' ? 'source' : 'split');
+          return;
+        }
+        if (id === 'undo') {
+          if (!editor) continue;
+          e.preventDefault();
+          editor.undo();
+          return;
+        }
+        if (id === 'redo') {
+          if (!editor) continue;
+          e.preventDefault();
+          editor.redo();
+          return;
+        }
+        if (editor && editor.runCommand(id)) { e.preventDefault(); return; }
+      }
     });
   }
 

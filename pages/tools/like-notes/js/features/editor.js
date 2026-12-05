@@ -18,6 +18,14 @@
     var assetCache = {};
     var activeOutlineId = null;
     var activeOutlineIndex = -1;
+    // 工具栏按钮与对应命令：工具条在 create 里较早构建，声明必须放在使用之前
+    var toolbarButtons = [];
+    // 工具栏上的撤销/重做按钮：需要按历史栈状态单独切换禁用态
+    var toolbarUndoBtn = null;
+    var toolbarRedoBtn = null;
+    // 撤销/重做：自己维护快照栈（原生撤销栈会被 setRangeText 打断，见 js/undo-plan.js）
+    var undoPlan = App.UndoPlan ? App.UndoPlan.create() : null;
+    var lastState = { text: '', start: 0, end: 0 };
 
     var titleInput = el('input', {
       class: 'doc-title-input', placeholder: ctx.t('editor.titlePlaceholder'),
@@ -134,9 +142,23 @@
     // 软换行时一个逻辑行可能占多行，行号要按这些高度逐行排布才能对齐。
     var lineMeasure = el('div', { class: 'line-measure' });
     lineMeasure.setAttribute('aria-hidden', 'true');
+    // 语法高亮层：与 textarea 同字体、同内边距、同换行规则，textarea 的文字透明后由它上色
+    var highlightLayer = el('div', { class: 'hl-layer' });
+    highlightLayer.setAttribute('aria-hidden', 'true');
     var textarea = el('textarea', {
       spellcheck: false, placeholder: ctx.t('editor.placeholder'),
-      onInput: function () { if (applyingEdit) return; ctx.onEditorInput(); updateLineNumbers(); renderPreviewSoon(); },
+      onInput: function () {
+        if (applyingEdit) return;
+        // 用户手打：记录「改动前」的状态，连续输入会在快照栈里合并成一步
+        if (undoPlan) {
+          undoPlan.record(lastState);
+          lastState = snapshot();
+        }
+        refreshUndoButtons();
+        ctx.onEditorInput();
+        updateLineNumbers();
+        renderPreviewSoon();
+      },
       onKeydown: function (e) {
         // 输入法组合输入期间不拦截按键，避免打断中文候选词
         if (e.isComposing || e.keyCode === 229) return;
@@ -179,20 +201,31 @@
       onScroll: function () {
         syncScroll();
         lineNumbers.scrollTop = textarea.scrollTop;
-        syncOutlineFromSource();
+        syncHighlightScroll();
+        scheduleOutlineFromSource();
       }
     });
     textarea.setAttribute('data-i18n-placeholder', 'editor.placeholder');
+    var sourceWrap = el('div', { class: 'source-editor' }, [highlightLayer, textarea]);
     var preview = el('div', { class: 'markdown-body' });
-    preview.addEventListener('scroll', syncOutlineFromPreview);
+    preview.addEventListener('scroll', function () {
+      syncScrollFromPreview();
+      syncOutlineFromPreview();
+    });
     textarea.addEventListener('keyup', syncOutlineFromSource);
     textarea.addEventListener('click', syncOutlineFromSource);
+    // 输入法组合期间切回纯文本显示，否则候选词落在透明文字的 textarea 里会看不见
+    textarea.addEventListener('compositionstart', function () {
+      highlightComposing = true;
+      setOverlayVisible(false);
+    });
+    textarea.addEventListener('compositionend', function () { highlightComposing = false; scheduleHighlight(); });
     var panes = el('div', { class: 'panes' }, [
       el('div', { class: 'pane pane-source' }, [
         el('div', { class: 'pane-header' }, [
           UI.icon('code'), withI18n(el('span', { text: ctx.t('editor.edit') }), 'editor.edit')
         ]),
-        el('div', { class: 'pane-body' }, [lineNumbers, textarea])
+        el('div', { class: 'pane-body' }, [lineNumbers, sourceWrap])
       ]),
       el('div', { class: 'pane pane-preview' }, [
         el('div', { class: 'pane-header' }, [
@@ -218,10 +251,23 @@
     wrapToggle.classList.add('editor-wrap-toggle');
     wrapToggle.setAttribute('aria-pressed', 'true');
     wrapToggle.setAttribute('aria-label', ctx.t('editor.wrapOn'));
-    var header = el('div', { class: 'doc-header editor-head-row' }, [
-      titleBlock,
+    // 分栏同步滚动开关：只在分栏模式下显示，窄屏由 setMode 归到源码模式后自动隐藏
+    var syncToggle = withI18n(UI.iconButton('sync', {
+      title: ctx.t('editor.syncOn'),
+      onClick: togglePreviewSync
+    }), 'editor.syncOn');
+    syncToggle.classList.add('editor-sync-toggle');
+    syncToggle.setAttribute('aria-pressed', 'true');
+    syncToggle.setAttribute('aria-label', ctx.t('editor.syncOn'));
+    // 右侧工具收进一个分组：两个开关按钮彼此靠近，整体贴住视图切换
+    var headTools = el('div', { class: 'editor-head-tools' }, [
+      syncToggle,
       wrapToggle,
       el('div', { class: 'editor-view-switch' }, [modeSwitch])
+    ]);
+    var header = el('div', { class: 'doc-header editor-head-row' }, [
+      titleBlock,
+      headTools
     ]);
 
     var toolbar = el('div', { class: 'editor-toolbar' });
@@ -263,41 +309,244 @@
       node.setAttribute('data-i18n-title', key);
       return node;
     }
+    function shortcutHint(id) {
+      var Plan = App.ShortcutPlan;
+      if (!Plan || !id) return '';
+      var spec = Plan.resolve(ctx.settings)[id];
+      return spec ? ' (' + Plan.format(spec) + ')' : '';
+    }
+
+    // 语言或快捷键设置变化后刷新按钮提示（标题里要带键位）
+    function refreshToolbarHints() {
+      toolbarButtons.forEach(function (item) {
+        var title = ctx.t(item.i18nKey) + shortcutHint(item.command);
+        item.btn.title = title;
+        item.btn.setAttribute('aria-label', title);
+      });
+    }
+
+    // 没有可撤销/可重做的步骤时按钮置灰，避免点了没反应的错觉
+    function refreshUndoButtons() {
+      var canUndo = !!(active && undoPlan && undoPlan.canUndo());
+      var canRedo = !!(active && undoPlan && undoPlan.canRedo());
+      if (toolbarUndoBtn) toolbarUndoBtn.disabled = !canUndo;
+      if (toolbarRedoBtn) toolbarRedoBtn.disabled = !canRedo;
+    }
+
     function buildToolbar() {
       var bar = el('div', { class: 'toolbar' });
-      // 分组：行内格式 / 插入与块级结构，右侧文档操作由 .editor-actions 承载
+      // 分组：撤销/重做 / 行内格式 / 插入与块级结构，右侧文档操作由 .editor-actions 承载
+      // 第三项是命令 id，与快捷键共用同一套 COMMANDS；图片插入不是命令，直接给函数
       var groups = [
         [
-          ['heading', 'editor.toolbar.heading', function () { prefixLine('## '); }],
-          ['bold', 'editor.toolbar.bold', function () { wrap('**', '**', 'bold text'); }],
-          ['italic', 'editor.toolbar.italic', function () { wrap('*', '*', 'italic text'); }],
-          ['code', 'editor.toolbar.code', function () { wrap('`', '`', 'code'); }],
-          ['link', 'editor.toolbar.link', function () { wrap('[', '](https://)', 'link text'); }],
+          ['undo', 'editor.toolbar.undo', 'undo'],
+          ['redo', 'editor.toolbar.redo', 'redo']
+        ],
+        [
+          ['heading', 'editor.toolbar.heading', 'heading'],
+          ['bold', 'editor.toolbar.bold', 'bold'],
+          ['italic', 'editor.toolbar.italic', 'italic'],
+          ['code', 'editor.toolbar.code', 'inlineCode'],
+          ['link', 'editor.toolbar.link', 'link'],
           ['imagePlus', 'editor.toolbar.image', function () { if (ctx.images) ctx.images.pickFile(); }]
         ],
         [
-          ['quote', 'editor.toolbar.quote', function () { prefixLine('> '); }],
-          ['list', 'editor.toolbar.ul', function () { prefixLine('- '); }],
-          ['listOrdered', 'editor.toolbar.ol', function () { prefixLine('1. '); }],
-          ['task', 'editor.toolbar.task', function () { prefixLine('- [ ] '); }],
-          ['table', 'editor.toolbar.table', function () { insertText('| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |'); }],
-          ['codeBlock', 'editor.toolbar.codeblock', function () { insertText('```js\n\n```'); }],
-          ['minus', 'editor.toolbar.hr', function () { insertText('\n---\n'); }]
+          ['quote', 'editor.toolbar.quote', 'quote'],
+          ['list', 'editor.toolbar.ul', 'ul'],
+          ['listOrdered', 'editor.toolbar.ol', 'ol'],
+          ['task', 'editor.toolbar.task', 'task'],
+          ['table', 'editor.toolbar.table', 'table'],
+          ['codeBlock', 'editor.toolbar.codeblock', 'codeBlock'],
+          ['minus', 'editor.toolbar.hr', 'hr']
         ]
       ];
       groups.forEach(function (group) {
         var box = el('div', { class: 'toolbar-group' });
         group.forEach(function (item) {
+          var command = typeof item[2] === 'string' ? item[2] : null;
           var btn = UI.iconButton(item[0], {
             title: ctx.t(item[1]),
-            onClick: function () { if (!active) return; item[2](); textarea.focus(); ctx.onEditorInput(); renderPreview(); }
+            onClick: function () {
+              if (!active) return;
+              if (command) { runCommand(command); return; }
+              item[2]();
+              textarea.focus();
+              ctx.onEditorInput();
+              renderPreviewSoon();
+            }
           });
-          btn.setAttribute('data-i18n-title', item[1]);
+          // 标题由 refreshToolbarHints 统一维护（需要拼接键位提示），不再挂 data-i18n-title
+          toolbarButtons.push({ btn: btn, i18nKey: item[1], command: command });
+          if (command === 'undo') toolbarUndoBtn = btn;
+          else if (command === 'redo') toolbarRedoBtn = btn;
           box.appendChild(btn);
         });
         bar.appendChild(box);
       });
+      refreshToolbarHints();
+      refreshUndoButtons();
       return bar;
+    }
+
+    // 工具栏与快捷键共用同一套命令，避免两处实现漂移
+    var COMMANDS = {
+      heading: function () { prefixLine('## '); },
+      bold: function () { wrap('**', '**', 'bold text'); },
+      italic: function () { wrap('*', '*', 'italic text'); },
+      inlineCode: function () { wrap('`', '`', 'code'); },
+      link: function () { wrap('[', '](https://)', 'link text'); },
+      quote: function () { prefixLine('> '); },
+      ul: function () { prefixLine('- '); },
+      ol: function () { prefixLine('1. '); },
+      task: function () { prefixLine('- [ ] '); },
+      table: function () { insertText('| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |'); },
+      codeBlock: function () { insertText('```\n\n```'); },
+      hr: function () { insertText('\n---\n'); },
+      undo: function () { undo(); },
+      redo: function () { redo(); }
+    };
+
+    function runCommand(id) {
+      if (!active || !COMMANDS[id]) return false;
+      COMMANDS[id]();
+      textarea.focus();
+      // 撤销/重做在 restoreUndoState 里已经刷新了行号、预览与脏标记，不用再重复一遍
+      if (id !== 'undo' && id !== 'redo') {
+        ctx.onEditorInput();
+        renderPreviewSoon();
+      }
+      return true;
+    }
+
+    // 快捷键只在光标位于正文编辑框时生效，避免在标题栏/搜索框里误插 Markdown 片段
+    function isFocused() {
+      return !!(active && document.activeElement === textarea);
+    }
+
+    // ---- 语法高亮：透明文字的 textarea + 同排版的着色层 ----
+    // 实测：2 万字符染色约 25ms、5 万字符约 68ms、20 万字符约 185ms、80 万近 640ms。
+    // 两层是独立排版：滚到底部时高亮层的可滚动高度可能比 textarea 少一个横向滚动条的高度，
+    // 高亮层提前触底 → 文字比选区偏下几像素。syncHighlightScroll 会实时对齐两者的可滚动高度。
+    var HIGHLIGHT_FAST_CHARS = 20000;
+    var HIGHLIGHT_FAST_LINES = 400;
+    var HIGHLIGHT_SLOW_DELAY = 250;
+    var HIGHLIGHT_HUGE_CHARS = 300000;
+    var HIGHLIGHT_HUGE_LINES = 4000;
+    var HIGHLIGHT_HUGE_DELAY = 500;
+    // 当前文档规模由 updateLineNumbers 统一维护，调度高亮时不必重复数换行
+    var docChars = 0;
+    var docLines = 0;
+
+    function highlightSlowDoc() {
+      return docChars > HIGHLIGHT_FAST_CHARS || docLines > HIGHLIGHT_FAST_LINES;
+    }
+
+    function highlightHugeDoc() {
+      return docChars > HIGHLIGHT_HUGE_CHARS || docLines > HIGHLIGHT_HUGE_LINES;
+    }
+    var highlightComposing = false;
+    var highlightPending = false;
+    var highlightTimer = null;
+
+    function highlightEnabled() {
+      return ctx.settings.syntaxHighlight !== false && !!(App.SyntaxPlan && App.SyntaxPlan.tokenize);
+    }
+
+    // 把两层的「可滚动距离」调成一致，滚到底部时文字和选区才不会错开。
+    // 差值主要来自 textarea 的横向滚动条（占掉 clientHeight）和末尾空行的渲染差异。
+    function alignOverlayMetrics() {
+      var taMax = textarea.scrollHeight - textarea.clientHeight;
+      var lyMax = highlightLayer.scrollHeight - highlightLayer.clientHeight;
+      var delta = taMax - lyMax;
+      if (Math.abs(delta) < 1) return;
+      var style = highlightLayer.style;
+      var current = parseFloat(style.paddingBottom);
+      if (isNaN(current)) current = parseFloat(window.getComputedStyle(highlightLayer).paddingBottom) || 0;
+      style.paddingBottom = Math.max(0, Math.round(current + delta)) + 'px';
+    }
+
+    function syncHighlightScroll() {
+      // textarea 的竖向滚动条会占掉内容宽度，高亮层必须让出同样宽度才能保持折行一致
+      var scrollbar = Math.max(0, textarea.offsetWidth - textarea.clientWidth);
+      var padRight = (parseFloat(window.getComputedStyle(textarea).paddingRight) || 0) + scrollbar;
+      var current = parseFloat(highlightLayer.style.paddingRight) || 0;
+      if (Math.abs(current - padRight) > 0.5) highlightLayer.style.paddingRight = padRight + 'px';
+      var x = textarea.scrollLeft || 0;
+      var y = textarea.scrollTop || 0;
+      // 注意不能对整块高亮层做 translate：层本身移出去后 overflow 会把内容裁掉。
+      // 层是固定的（inset:0），用 scrollTop/scrollLeft 滚它的内容，和 textarea 的滚动语义一致。
+      if (highlightLayer.scrollTop !== y) highlightLayer.scrollTop = y;
+      if (highlightLayer.scrollLeft !== x) highlightLayer.scrollLeft = x;
+      if (root.classList.contains('syntax-on')) alignOverlayMetrics();
+    }
+
+    // 高亮层是「透明文字的 textarea + 上色层」，层跟不上文字时打字会看不见；
+    // 大文档输入时先切回原生文字，停手后再补颜色。
+    function setOverlayVisible(on) {
+      root.classList.toggle('syntax-on', on);
+      highlightLayer.style.visibility = on ? '' : 'hidden';
+    }
+
+    function paintHighlight() {
+      if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null; }
+      highlightPending = false;
+      if (!highlightEnabled()) {
+        highlightLayer.innerHTML = '';
+        setOverlayVisible(false);
+        return;
+      }
+      var value = textarea.value;
+      try {
+        highlightLayer.innerHTML = App.SyntaxPlan.render(value, App.SyntaxPlan.tokenize(value)) + '\u200b';
+      } catch (err) {
+        highlightLayer.innerHTML = '';
+      }
+      setOverlayVisible(true);
+      syncHighlightScroll();
+    }
+
+    // 小文档下一帧内合并重绘；大文档先显示原生文字，停手 250ms/500ms 后再上色
+    function scheduleHighlight() {
+      if (!highlightEnabled()) {
+        if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null; }
+        highlightPending = false;
+        highlightLayer.innerHTML = '';
+        setOverlayVisible(false);
+        return;
+      }
+      if (highlightComposing) return;
+      if (highlightSlowDoc()) {
+        // 关键：先把颜色交还 textarea，保证每个字立刻可见，着色层稍后再补
+        setOverlayVisible(false);
+        highlightPending = false;
+        if (highlightTimer) clearTimeout(highlightTimer);
+        highlightTimer = setTimeout(paintHighlight, highlightHugeDoc() ? HIGHLIGHT_HUGE_DELAY : HIGHLIGHT_SLOW_DELAY);
+        return;
+      }
+      setOverlayVisible(true);
+      if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null; }
+      if (highlightPending) return;
+      highlightPending = true;
+      requestAnimationFrame(paintHighlight);
+    }
+
+    function refreshHighlight() {
+      if (!highlightEnabled()) {
+        if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null; }
+        highlightPending = false;
+        highlightLayer.innerHTML = '';
+        setOverlayVisible(false);
+        return;
+      }
+      // 超大文档染色一次要几百毫秒，先把原生文字给用户看，晚一点再上色
+      if (highlightHugeDoc()) {
+        setOverlayVisible(false);
+        if (highlightTimer) clearTimeout(highlightTimer);
+        highlightTimer = setTimeout(paintHighlight, HIGHLIGHT_HUGE_DELAY);
+        return;
+      }
+      // 打开文档/改设置这类一次性动作直接染色，不用等下一帧
+      paintHighlight();
     }
 
     function isWordWrapOn() {
@@ -351,14 +600,20 @@
     // 大文档用单个文本节点渲染行号：十万行也只占 1 个 DOM 节点，避免逐行建节点卡死
     var LINE_TEXT_THRESHOLD = 1200;
     var lineNumbersMode = 'items';
+    // 单文本节点模式上次渲染的行数：行数不变时跳过整个行号列的重写
+    var renderedLineCount = -1;
     // 记录「no-word-wrap」是否由超大文档强制加上，避免覆盖用户在设置里的选择
     var forcedNoWrap = false;
 
     function renderLineNumbersText(count, lineHeight) {
       if (lineNumbersMode !== 'text') { lineNumbers.innerHTML = ''; lineNumbersMode = 'text'; }
-      var parts = new Array(count);
-      for (var i = 0; i < count; i++) parts[i] = String(i + 1);
-      lineNumbers.textContent = parts.join('\n');
+      // 行数没变（只是在本行内打字）就不重写整个行号文本，避免几万行字符串反复生成
+      if (renderedLineCount !== count) {
+        var parts = new Array(count);
+        for (var i = 0; i < count; i++) parts[i] = String(i + 1);
+        lineNumbers.textContent = parts.join('\n');
+        renderedLineCount = count;
+      }
       var cs = window.getComputedStyle(textarea);
       lineNumbers.style.paddingTop = (parseFloat(cs.paddingTop) || 16) + 'px';
       lineNumbers.style.lineHeight = lineHeight + 'px';
@@ -366,6 +621,7 @@
 
     function renderLineNumbers(rows, lineHeight) {
       if (lineNumbersMode !== 'items') { lineNumbers.innerHTML = ''; lineNumbersMode = 'items'; }
+      renderedLineCount = -1;
       var count = rows.length;
       var nodes = lineNumbers.children;
       while (nodes.length > count) lineNumbers.removeChild(lineNumbers.lastChild);
@@ -387,7 +643,12 @@
 
     function updateLineNumbers() {
       if (!active) return;
-      var lines = textarea.value.split('\n');
+      var value = textarea.value;
+      var lines = value.split('\n');
+      // 规模缓存：语法高亮/预览调度都按它分级，避免每键重复数换行
+      docChars = value.length;
+      docLines = lines.length;
+      scheduleHighlight();
       var lineHeight = currentLineHeight();
       // 超大文档：逐行测量与逐行建节点都会卡死，改为关闭软折行 + 单节点渲染行号
       var huge = lines.length > LINE_TEXT_THRESHOLD;
@@ -448,6 +709,28 @@
       wrapToggle.classList.toggle('disabled', !!forced);
     }
 
+    // 同步滚动开关与设置里的「分栏同步滚动」共用同一个设置项
+    function isPreviewSyncOn() {
+      return ctx.settings.previewSyncScroll !== false;
+    }
+
+    function refreshSyncToggle() {
+      var on = isPreviewSyncOn();
+      var key = on ? 'editor.syncOn' : 'editor.syncOff';
+      syncToggle.setAttribute('data-i18n-title', key);
+      syncToggle.title = ctx.t(key);
+      syncToggle.setAttribute('aria-label', syncToggle.title);
+      syncToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+      syncToggle.classList.toggle('active', on);
+      // 只有分栏模式才有两份可滚动的面板，单栏模式隐藏开关
+      syncToggle.hidden = mode !== 'split';
+    }
+
+    function togglePreviewSync() {
+      ctx.setSetting('previewSyncScroll', !isPreviewSyncOn());
+      refreshSyncToggle();
+    }
+
     function lineCount(text) {
       var n = 1;
       for (var i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
@@ -491,10 +774,16 @@
       Array.prototype.forEach.call(modeSwitch.querySelectorAll('.seg'), function (node) {
         node.classList.toggle('active', node.dataset.value === value);
       });
-      // 大纲来自正文 Markdown，纯源码模式同样需要生成与刷新
-      renderPreview();
+      // 大纲来自正文 Markdown：大文档只扫标题行，普通文档照旧整篇渲染
+      if (isBigDoc()) {
+        renderOutlineOnly();
+        if (value !== 'source') deferPreview();
+      } else {
+        renderPreview();
+      }
       // 视图切换会改变源码区宽度（分栏/单栏），折行结果与行号高度需要重算
       refreshLineNumbers();
+      refreshSyncToggle();
     }
 
     function open(doc) {
@@ -508,13 +797,21 @@
       titleInput.value = doc.title || '';
       setTags(doc.tags || []);
       textarea.value = doc.body || '';
+      resetUndo();
       updateLineNumbers();
+      refreshHighlight();
       lineNumbers.scrollTop = 0;
       setConflict(doc);
       updateDirty();
       activeOutlineId = null;
       activeOutlineIndex = -1;
-      renderPreview();
+      if (isBigDoc()) {
+        renderOutlineOnly();
+        // 分栏/预览模式下整篇渲染推迟到下一帧之后，打开大文档时界面先出来
+        if (mode !== 'source') deferPreview();
+      } else {
+        renderPreview();
+      }
     }
 
     function clear() {
@@ -529,6 +826,9 @@
       activeOutlineIndex = -1;
       outlineList.innerHTML = '';
       outlineEmpty.hidden = false;
+      lastState = null;
+      if (undoPlan) undoPlan.reset(null);
+      refreshUndoButtons();
       if (!root.querySelector('.empty')) {
         root.insertBefore(UI.empty('file', ctx.t('editor.untitled')), header);
       }
@@ -549,6 +849,60 @@
       // 保存状态统一由文件树/标签页的状态点表达，编辑器内不再显示单独徽标
     }
 
+    // ---- 撤销/重做：快照栈，一次退一步（原生撤销栈会被 setRangeText 打断） ----
+    function snapshot() {
+      return { text: textarea.value, start: textarea.selectionStart, end: textarea.selectionEnd };
+    }
+
+    function resetUndo() {
+      if (!undoPlan) return;
+      lastState = snapshot();
+      undoPlan.reset(lastState);
+      refreshUndoButtons();
+    }
+
+    function syncUndoState() {
+      lastState = active ? snapshot() : null;
+      refreshUndoButtons();
+    }
+
+    // 程序化编辑（工具栏命令、智能键、缩进）前调用：强制单独成一步，不和相邻手打合并
+    function markUndo() {
+      if (!undoPlan || !active) return;
+      undoPlan.record(lastState, { force: true });
+    }
+
+    function restoreUndoState(state) {
+      if (!state) return;
+      textarea.value = state.text;
+      textarea.setSelectionRange(state.start, state.end);
+      updateLineNumbers();
+      refreshHighlight();
+      lineNumbers.scrollTop = textarea.scrollTop;
+      syncHighlightScroll();
+      // 撤销/重做后的大文档同样先防抖，避免一次重绘冻住
+      renderPreviewSoon();
+      ctx.onEditorInput();
+    }
+
+    function undo() {
+      if (!undoPlan || !active) return false;
+      var target = undoPlan.undo(snapshot());
+      if (!target) return false;
+      restoreUndoState(target);
+      syncUndoState();
+      return true;
+    }
+
+    function redo() {
+      if (!undoPlan || !active) return false;
+      var target = undoPlan.redo(snapshot());
+      if (!target) return false;
+      restoreUndoState(target);
+      syncUndoState();
+      return true;
+    }
+
     function getDraft() {
       return {
         title: titleInput.value.trim() || ctx.t('editor.untitled'),
@@ -560,11 +914,26 @@
     function insertText(text, startOffset, endOffset) {
       var start = textarea.selectionStart;
       var end = textarea.selectionEnd;
-      textarea.setRangeText(text, start, end, 'end');
+      markUndo();
+      // 优先 execCommand：浏览器的原生撤销栈也能记住这次插入；失败再退回 setRangeText
+      if (document.activeElement !== textarea) textarea.focus();
+      textarea.setSelectionRange(start, end);
+      var applied = false;
+      if (document.execCommand) {
+        try {
+          applyingEdit = true;
+          applied = document.execCommand('insertText', false, text);
+        } catch (err) {
+          applied = false;
+        }
+        applyingEdit = false;
+      }
+      if (!applied) textarea.setRangeText(text, start, end, 'end');
       if (startOffset !== undefined) textarea.selectionStart = start + startOffset;
       if (endOffset !== undefined) textarea.selectionEnd = start + endOffset;
       updateLineNumbers();
       textarea.focus();
+      syncUndoState();
     }
 
     // 智能编辑后统一刷新：行号、预览、脏标记
@@ -584,6 +953,7 @@
         textarea.setSelectionRange(edit.selStart, edit.selEnd);
         return;
       }
+      markUndo();
       var applied = false;
       textarea.focus();
       textarea.setSelectionRange(from, to);
@@ -601,6 +971,7 @@
       if (!applied) textarea.setRangeText(insert, from, to, 'end');
       textarea.setSelectionRange(edit.selStart, edit.selEnd);
       afterSmartEdit();
+      syncUndoState();
     }
 
     // 普通行 Shift+Tab：删除光标前最多一个 tabSize 的行首缩进
@@ -626,34 +997,105 @@
     function prefixLine(prefix) {
       var start = textarea.selectionStart;
       var lineStart = textarea.value.lastIndexOf('\n', start - 1) + 1;
+      markUndo();
       textarea.setRangeText(prefix, lineStart, lineStart, 'end');
       updateLineNumbers();
       textarea.focus();
+      syncUndoState();
+    }
+
+    // 双向同步：程序化设置 scrollTop 也会派发 scroll 事件。
+    // 用「刚写进去的期望值」识别这种回声并忽略，比定时解锁更稳（不会来回弹）。
+    var echoScroll = null;
+    function scrollOtherTo(target, top) {
+      target.scrollTop = Math.max(0, top);
+      // 浏览器会按可滚动范围钳制，读回来才是真实落点
+      var stamp = { el: target, top: target.scrollTop };
+      echoScroll = stamp;
+      setTimeout(function () {
+        if (echoScroll === stamp) echoScroll = null;
+      }, 150);
+    }
+
+    // 这次 scroll 事件是不是我们自己写进去那次造成的？
+    function isEchoScroll(target) {
+      if (!echoScroll || echoScroll.el !== target) return false;
+      if (Math.abs(target.scrollTop - echoScroll.top) > 1) return false;
+      echoScroll = null;
+      return true;
     }
 
     function syncScroll() {
-      if (mode !== 'split' || ctx.settings.previewSyncScroll === false) return;
+      if (mode !== 'split' || !isPreviewSyncOn()) return;
+      if (isEchoScroll(textarea)) return;
       var max = textarea.scrollHeight - textarea.clientHeight;
       if (max <= 0) return;
-      var ratio = textarea.scrollTop / max;
-      preview.scrollTop = ratio * (preview.scrollHeight - preview.clientHeight);
+      var previewMax = preview.scrollHeight - preview.clientHeight;
+      if (previewMax <= 0) return;
+      scrollOtherTo(preview, (textarea.scrollTop / max) * previewMax);
     }
 
-    // 超大文档的预览渲染代价很高：输入时先防抖，避免每次按键都重排整篇
+    // 预览方向反过来带动源码（IDEA 式双向联动）
+    function syncScrollFromPreview() {
+      if (mode !== 'split' || !isPreviewSyncOn()) return;
+      if (isEchoScroll(preview)) return;
+      var max = preview.scrollHeight - preview.clientHeight;
+      if (max <= 0) return;
+      var textMax = textarea.scrollHeight - textarea.clientHeight;
+      if (textMax <= 0) return;
+      scrollOtherTo(textarea, (preview.scrollTop / max) * textMax);
+      // 行号与高亮层跟随源码滚动，避免只有文字在动
+      lineNumbers.scrollTop = textarea.scrollTop;
+      syncHighlightScroll();
+    }
+
+    // 大文档预览：实测 20 万字符整篇渲染约 1.1s，不能每次按键都跑。
+    // 策略：源码模式只刷新轻量大纲；切到分栏/预览时才真正渲染；编辑时停止输入 1 秒再渲染。
     var PREVIEW_DEBOUNCE = 400;
+    var PREVIEW_DEBOUNCE_BIG = 1000;
+    var BIG_DOC_CHARS = 60000;
     var previewTimer = null;
+    var previewDeferTimer = null;
+
+    function isBigDoc() {
+      return !!active && (docChars > BIG_DOC_CHARS || docLines > 2000);
+    }
+
+    // 切视图/打开文档时把整篇渲染推迟到下一帧之后，先让界面画出来再算
+    function deferPreview() {
+      if (previewDeferTimer) clearTimeout(previewDeferTimer);
+      previewDeferTimer = setTimeout(function () {
+        previewDeferTimer = null;
+        if (active) renderPreview();
+      }, 50);
+    }
+
     function renderPreviewSoon() {
-      if (lineCount(textarea.value) <= LINE_TEXT_THRESHOLD) { renderPreview(); return; }
+      if (!active) return;
+      if (!isBigDoc()) { renderPreview(); return; }
       if (previewTimer) clearTimeout(previewTimer);
       previewTimer = setTimeout(function () {
         previewTimer = null;
-        renderPreview();
-      }, PREVIEW_DEBOUNCE);
+        // 源码模式下预览区不可见，只需要更新大纲
+        if (mode === 'source') renderOutlineOnly();
+        else renderPreview();
+      }, PREVIEW_DEBOUNCE_BIG);
+    }
+
+    // 大文档源码模式的大纲刷新：只扫标题行，不生成 HTML
+    function renderOutlineOnly() {
+      if (!active) { outlineList.innerHTML = ''; outlineEmpty.hidden = false; return; }
+      var toc = Markdown.outline ? Markdown.outline(textarea.value) : [];
+      renderOutline(toc);
+      syncOutlineFromSource();
     }
 
     function renderPreview() {
       if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+      if (previewDeferTimer) { clearTimeout(previewDeferTimer); previewDeferTimer = null; }
       if (!active) { outlineList.innerHTML = ''; outlineEmpty.hidden = false; return; }
+      // 大文档的源码模式完全跳过整篇渲染，否则每次改字都要付出 1 秒级代价
+      if (mode === 'source' && isBigDoc()) { renderOutlineOnly(); return; }
       var result = Markdown.render(textarea.value);
       // 大纲始终由正文 Markdown 生成；源码模式只跳过预览区域渲染
       if (mode !== 'source') {
@@ -769,10 +1211,27 @@
       applyActiveOutline();
     }
 
+    // 滚动时每帧最多同步一次大纲：直接同步会在一次滚动事件里反复切分全文
+    var outlineSourcePending = false;
+    function scheduleOutlineFromSource() {
+      if (outlineSourcePending) return;
+      outlineSourcePending = true;
+      requestAnimationFrame(function () {
+        outlineSourcePending = false;
+        syncOutlineFromSource();
+      });
+    }
+
     function syncOutlineFromSource() {
       if (!active || mode !== 'source') return;
-      var line = textarea.value.slice(0, textarea.selectionStart).split('\n').length - 1;
-      var lines = textarea.value.split('\n');
+      var value = textarea.value;
+      var lines = value.split('\n');
+      // 直接数光标前的换行，避免为前缀再复制一整份字符串
+      var selection = Math.min(textarea.selectionStart, value.length);
+      var line = 0;
+      for (var c = 0; c < selection; c++) {
+        if (value.charCodeAt(c) === 10) line++;
+      }
       var count = -1;
       var bestIndex = -1;
       for (var i = 0; i <= line && i < lines.length; i++) {
@@ -797,6 +1256,13 @@
       setMode: setMode,
       mode: function () { return mode; },
       insertText: insertText,
+      runCommand: runCommand,
+      isFocused: isFocused,
+      undo: undo,
+      redo: redo,
+      refreshHighlight: refreshHighlight,
+      refreshToolbarHints: refreshToolbarHints,
+      refreshSyncToggle: refreshSyncToggle,
       focus: function () { textarea.focus(); },
       renderPreview: renderPreview,
       refreshLineNumbers: refreshLineNumbers,

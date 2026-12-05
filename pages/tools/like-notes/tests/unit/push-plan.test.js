@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(__dirname, '../..');
 const SRC = fs.readFileSync(path.join(ROOT, 'js/push-plan.js'), 'utf8');
 
 let pass = 0, fail = 0;
@@ -20,7 +20,7 @@ const sandbox = { window: {}, console };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(SRC, sandbox, { filename: 'js/push-plan.js' });
-const { chunk, classifyConflicts } = sandbox.App.PushPlan;
+const { chunk, classifyConflicts, groupAssets } = sandbox.App.PushPlan;
 
 console.log('\n[1] chunk：按批切分');
 eq(chunk([], 100).length, 0, '空列表不产生批次');
@@ -84,6 +84,31 @@ const items = [
 const shas = { 'clean.md': 'A1', 'dirty.md': 'B2', 'collide.md': 'C1' };
 const conflicts = classifyConflicts(items, shas);
 eq(conflicts.map(c => c.path), ['dirty.md', 'collide.md', 'deleted-remote.md'], '只挑出真正需要处理的三项');
+
+
+console.log('\n[4] groupAssets：数量与字节双上限');
+function asset(p, kb) { return { path: p, bytes: new Uint8Array(kb * 1024) }; }
+const ONEMB_KB = 1024;
+const MB = 1024 * 1024;
+eq(groupAssets([], 10, 6 * MB).length, 0, '空列表不产生批次');
+eq(groupAssets([asset('a.png', 10), asset('b.png', 10), asset('c.png', 10)], 2, 6 * MB).map(b => b.length),
+   [2, 1], '数量上限 2：3 个小文件切成 2+1');
+const sizeBatches = groupAssets(
+  [asset('a.png', ONEMB_KB), asset('b.png', ONEMB_KB), asset('c.png', ONEMB_KB), asset('d.png', ONEMB_KB)],
+  100, 2 * MB
+);
+eq(sizeBatches.map(b => b.length), [2, 2], '字节上限 2MB：每个 1MB，两个一批');
+check(sizeBatches.every(b => b.reduce((sum, it) => sum + it.bytes.length, 0) <= 2 * MB),
+  '每一批的总字节都不超过预算');
+const big = groupAssets([asset('huge.zip', 8 * ONEMB_KB), asset('small.png', 1)], 10, 6 * MB);
+eq(big.map(b => b.length), [1, 1], '单个超预算的文件单独成批，不放永远上不去');
+check(big[0][0].path === 'huge.zip', '超预算文件仍保留顺序');
+const order = groupAssets([asset('1.png', 1), asset('2.png', 1), asset('3.png', 1)], 1, 6 * MB);
+eq(order.map(b => b[0].path), ['1.png', '2.png', '3.png'], '批次之间保持原顺序');
+eq(groupAssets([asset('a.png', 1), asset('b.png', 1)], 0, 0).map(b => b.length), [2],
+   '上限非法时退化为整批');
+const custom = groupAssets([{ path: 'x', size: 5 }, { path: 'y', size: 6 }], 10, 10, it => it.size);
+eq(custom.map(b => b.length), [1, 1], '支持自定义称重函数');
 
 console.log('\n==== ' + pass + ' passed, ' + fail + ' failed ====');
 process.exit(fail ? 1 : 0);

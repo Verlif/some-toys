@@ -1,5 +1,5 @@
 /* 回归测试：本次改动的 github-docs 鉴权头 + 大文件 raw 回退 + 缓存命中
-   运行：node .tmp-check/head-test.js
+   运行：node tests/unit/github-client.test.js
 */
 'use strict';
 var fs = require('fs');

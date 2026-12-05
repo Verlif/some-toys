@@ -21,6 +21,8 @@
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   color: #fff; font-size: 14px; box-shadow: 0 4px 10px rgba(91, 110, 246, .32);
 }
+/* 品牌标记用矢量绘制：随容器缩放，任何 DPI 下都不糊 */
+.brand-logo svg { width: 66%; height: 66%; display: block; }
 .brand-copy { display: flex; flex-direction: column; line-height: 1.2; }
 .brand-title { font-size: 13px; font-weight: 700; letter-spacing: .01em; }
 .brand-tagline { font-size: 10px; color: var(--muted); }
@@ -97,6 +99,7 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 .sidebar-search { position: relative; }
 .sidebar-search .input { padding-left: 30px; border-radius: var(--radius-sm); }
 .sidebar-search .icon { position: absolute; left: 9px; top: 9px; color: var(--muted); }
+.search-progress { padding: 4px 9px 0; font-size: 12px; color: var(--muted); }
 .sidebar-tools { display: flex; gap: 5px; margin-top: 9px; }
 .sidebar-scroll { flex: 1; overflow: auto; padding: 10px 8px 18px; }
 .sidebar-section-title { padding: 8px 8px 4px; font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
@@ -159,12 +162,17 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 .tag-suggest .icon { color: var(--accent); }
 .doc-path { font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
 /* IDEA 风格标题区：右侧放置视图切换 */
-.editor-head-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.editor-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .doc-title-block { flex: 1; min-width: 0; }
+/* 右侧工具组：同步滚动、自动折行、视图切换挨在一起，减少头部占用 */
+.editor-head-tools { display: flex; align-items: center; gap: 6px; flex: none; }
 .editor-view-switch { flex: none; background: var(--panel-2); border: 1px solid var(--border); }
 .editor-view-switch .seg { padding: 6px 11px; }
 /* 自动折行开关：放在标题区右侧、视图切换左边，移动端也始终可见 */
 .editor-wrap-toggle { flex: none; }
+/* 分栏同步滚动开关：仅分栏模式显示（是否隐藏由 refreshSyncToggle 控制），窄屏另有媒体查询兜底 */
+.editor-sync-toggle { flex: none; }
+.editor-sync-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .editor-toolbar {
   display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; overflow-x: auto;
   padding: 6px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
@@ -212,9 +220,27 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 }
 .editor-shell.no-line-numbers .line-numbers { display: none; }
 .editor-shell.no-word-wrap .pane-source textarea { white-space: pre; overflow-wrap: normal; }
-.pane-preview { overflow: auto; padding: 0; background: var(--panel); }
+
+/* 源码区：textarea 与高亮层叠放，二者字体/内边距/换行必须完全一致 */
+.source-editor { position: relative; flex: 1; min-width: 0; display: flex; }
+.hl-layer {
+  position: absolute; inset: 0; margin: 0; padding: 16px 20px; border: 0; box-sizing: border-box;
+  overflow: hidden; pointer-events: none; user-select: none;
+  font-family: var(--editor-font-family, var(--font-mono));
+  font-size: var(--editor-font-size, 14px); line-height: 1.75; tab-size: 2;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+  color: var(--text);
+}
+.editor-shell.no-word-wrap .hl-layer { white-space: pre; overflow-wrap: normal; word-break: normal; }
+/* 高亮开启时把 textarea 的文字藏起来：光标、选区、占位符仍然可见 */
+.editor-shell.syntax-on .pane-source textarea { color: transparent; }
+.editor-shell.syntax-on .pane-source textarea::placeholder { color: var(--muted); }
+/* 预览区：滚动交给正文自己（.markdown-body），顶部小标题栏固定不随内容滚动。
+ * 同步滚动、大纲跟随都读写 preview.scrollTop，必须让 preview 成为真正的滚动容器 */
+.pane-preview { overflow: hidden; padding: 0; background: var(--panel); }
 .pane-preview .markdown-body {
-  flex: 1; min-width: 0; padding: 22px 28px 40px;
+  flex: 1; min-width: 0; min-height: 0; overflow: auto;
+  padding: 22px 28px 40px;
   background: var(--panel);
 }
 .panes.preview-only .pane-source { display: none; }
@@ -359,6 +385,10 @@ body.resizing { cursor: col-resize !important; user-select: none; }
   .tag-chip { font-size: 10px; padding: 1px 3px 1px 8px; }
   .editor-view-switch { order: 3; margin-left: 0; }
   .editor-wrap-toggle { order: 3; margin-left: auto; }
+  /* 两行布局里工具组不再成组，子项沿用上面的 order 排布 */
+  .editor-head-tools { display: contents; }
+  /* 移动端没有分栏，同步滚动开关不展示 */
+  .editor-sync-toggle { display: none !important; }
   .doc-header { padding: 8px 12px; }
   .tabbar { min-height: 36px; }
   .editor-toolbar { padding: 4px 10px; }

@@ -2,7 +2,7 @@
    1) >1MB 文件的 contents API 响应形态（content:"" + encoding:none）
    2) 本项目 js/github-docs.js 的 getFile / getBinary 是否能正确回退到 raw 通道
    3) apiCache 容量上限在真实数据下是否生效
-   运行：NODE_TLS_REJECT_UNAUTHORIZED=0 node .tmp-check/live-public.js
+   运行：NODE_TLS_REJECT_UNAUTHORIZED=0 node tests/live/github-read.js
 */
 'use strict';
 var fs = require('fs');

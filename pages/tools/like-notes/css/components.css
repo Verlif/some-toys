@@ -203,19 +203,46 @@
 .tab-body { padding: 0; }
 
 /* ---------- 文件树 ---------- */
-.tree { user-select: none; font-size: 13px; }
+.tree { user-select: none; font-size: 13px; position: relative; }
 .tree-item { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 7px; border-radius: var(--radius-sm); cursor: pointer; position: relative; }
+/* 层级指引线：每层一条竖线，位置对齐该层父级的箭头，用来表达文件夹归属 */
+.tree-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(var(--depth, 0) * 14px + 2px);
+  pointer-events: none;
+  background-image: repeating-linear-gradient(to right, var(--tree-guide) 0 1px, transparent 1px 14px);
+  background-position: 15px 0;
+}
+.tree-item[data-type="folder"] .tree-label { font-weight: 600; color: var(--text); }
 .tree-item:hover { background: var(--panel-2); }
 .tree-item.active { background: var(--accent-soft); color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .tree-item.drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .tree-toggle { width: 16px; text-align: center; color: var(--muted); flex: none; font-size: 10px; }
 .tree-icon { width: 16px; text-align: center; flex: none; opacity: .8; }
 .tree-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.tree-snippet { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-item .tree-label.doc-name-dirty { color: var(--danger); }
 .tree-item .tree-label.doc-name-pending { color: var(--warn); }
 .tree-meta { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
 .tree-meta-item { display: inline-flex; align-items: center; gap: 2px; }
 .tree-meta-item .icon { width: 12px; height: 12px; }
+.asset-ref-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.asset-ref-row { border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; }
+.asset-ref-row.is-orphan { border-style: dashed; }
+.asset-ref-main { display: flex; align-items: center; gap: 8px; }
+.asset-ref-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-ref-size { font-size: 12px; flex: none; }
+.asset-ref-path { font-size: 12px; word-break: break-all; }
+.asset-ref-count { flex: none; border: 0; border-radius: 999px; padding: 3px 9px; font-size: 12px; cursor: pointer; background: var(--accent-soft); color: var(--accent); }
+.asset-ref-count.is-orphan { background: var(--panel-2); color: var(--warn); cursor: default; }
+.asset-ref-docs { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; padding: 2px 0 0 24px; }
+.asset-ref-list + .btn, .asset-ref-list ~ .btn { align-self: flex-start; }
+
 .asset-item .tree-label { color: var(--text-2); }
 .asset-preview-text {
   margin: 0; max-height: 60vh; overflow: auto; padding: 12px;
@@ -265,6 +292,14 @@
 .toast-ok { border-left-color: var(--ok); }
 .toast-error { border-left-color: var(--danger); }
 .toast-warn { border-left-color: var(--warn); }
+/* 新版本提示：带一个立即刷新的按钮 */
+.pwa-toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pwa-toast-action {
+  flex: none; padding: 4px 11px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent-hover);
+  font: inherit; font-size: 12px; line-height: 1.5;
+}
+.pwa-toast-action:hover { background: var(--accent); color: var(--accent-text); }
 
 /* ---------- 工具栏 / 分段控件 ---------- */
 /* 编辑器工具栏始终单行；超宽交给 .editor-toolbar 横向滚动，避免窄屏换行 */
@@ -280,6 +315,9 @@
   padding: 0; transition: background .12s, color .12s;
 }
 .tool-btn:hover, .editor-toolbar .toolbar .btn:hover { background: var(--accent-soft); color: var(--accent); }
+/* 撤销/重做在无步可退时是禁用态：置灰、不响应悬停高亮 */
+.editor-toolbar .toolbar .btn:disabled { opacity: .38; cursor: default; }
+.editor-toolbar .toolbar .btn:disabled:hover { background: transparent; color: var(--text-2); }
 .tool-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
 .segmented { display: inline-flex; padding: 3px; background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .seg { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 4px 10px; border-radius: 4px; font-size: 12px; color: var(--text-2); }
@@ -398,3 +436,56 @@
   .modal-settings .qr-canvas { width: 148px; height: 148px; }
   .conflict-code { font-size: 11px; }
 }
+
+/* ---------- 源码语法高亮：区域用颜色区分，符号统一用更淡的标点色 ---------- */
+.hl-heading { color: var(--syn-heading); }
+.hl-heading-mark { color: var(--syn-mark-strong); }
+.hl-quote { color: var(--syn-quote); }
+.hl-quote-mark { color: var(--syn-mark-strong); }
+.hl-list-mark { color: var(--syn-list); }
+.hl-task-mark { color: var(--syn-task); }
+.hl-code { color: var(--syn-code); background: var(--syn-code-bg); border-radius: 3px; }
+.hl-code-mark { color: var(--syn-mark); }
+.hl-fence { color: var(--syn-fence); }
+.hl-bold { color: var(--syn-bold); }
+.hl-bold-mark { color: var(--syn-mark-strong); }
+.hl-italic { color: var(--syn-italic); }
+.hl-italic-mark { color: var(--syn-mark); }
+.hl-strike { color: var(--syn-strike); text-decoration: line-through; }
+.hl-strike-mark { color: var(--syn-mark); }
+.hl-link-text { color: var(--syn-link-text); }
+.hl-link-url { color: var(--syn-link-url); }
+.hl-link-mark { color: var(--syn-mark); }
+.hl-image { color: var(--syn-image); }
+.hl-image-mark { color: var(--syn-mark-strong); }
+.hl-html { color: var(--syn-html); }
+.hl-hr { color: var(--syn-hr); }
+.hl-table { color: var(--syn-table); }
+.hl-escape { color: var(--syn-escape); }
+
+/* 设置 → 快捷键：每行一个动作，右侧是键位胶囊 + 清除按钮 */
+.shortcut-list { display: flex; flex-direction: column; }
+.shortcut-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 5px 0; border-bottom: 1px solid var(--border);
+}
+.shortcut-row:last-child { border-bottom: 0; }
+.shortcut-label { font-size: 13px; color: var(--text); min-width: 0; }
+.shortcut-control { display: flex; align-items: center; gap: 6px; flex: none; }
+.shortcut-key {
+  min-width: 108px; padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--panel-2); color: var(--text); font-family: var(--font-mono); font-size: 12px;
+  line-height: 1.4; text-align: center; cursor: pointer;
+}
+.shortcut-key:hover, .shortcut-key:focus-visible { border-color: var(--accent); color: var(--accent); }
+.shortcut-key.capturing { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.shortcut-key.unbound { border-style: dashed; color: var(--muted); }
+.shortcut-clear {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+  padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.shortcut-clear:hover, .shortcut-clear:focus-visible { border-color: var(--border); color: var(--danger); }
+.shortcut-clear .icon, .shortcut-clear .icon svg { width: 13px; height: 13px; }
+.shortcut-footer { display: flex; justify-content: flex-end; padding: 10px 0 4px; }
+.shortcut-note { font-size: 12px; line-height: 1.6; margin: 0; }

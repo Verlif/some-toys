@@ -10,6 +10,8 @@
   --panel-3: #eef1f7;
   --border: #e4e8f0;
   --border-strong: #cfd6e4;
+  /* 目录树层级指引线：比边框更淡，避免压过内容 */
+  --tree-guide: #dfe5ef;
   --text: #1c2333;
   --text-2: #505a70;
   --muted: #8a94a8;
@@ -27,6 +29,27 @@
   --shadow: 0 18px 48px rgba(28, 35, 51, .18);
   --shadow-sm: 0 2px 10px rgba(28, 35, 51, .08);
   --ring: 0 0 0 3px rgba(91, 110, 246, .18);
+
+  /* 语法高亮：只改颜色不改字重/字形，保证高亮层与 textarea 的字宽完全一致 */
+  --syn-mark: #a9b2c4;
+  --syn-mark-strong: #7c88a1;
+  --syn-heading: #3550d4;
+  --syn-quote: #6b7688;
+  --syn-code: #0e7490;
+  --syn-code-bg: rgba(14, 116, 144, .09);
+  --syn-bold: #b4441f;
+  --syn-italic: #7c3aed;
+  --syn-strike: #98a2b3;
+  --syn-link-text: #1d4ed8;
+  --syn-link-url: #0f766e;
+  --syn-image: #b45309;
+  --syn-html: #b45309;
+  --syn-hr: #9aa4b5;
+  --syn-table: #0f766e;
+  --syn-list: #d97706;
+  --syn-task: #16a34a;
+  --syn-escape: #c2410c;
+  --syn-fence: #c2741a;
 
   --radius: 10px;
   --radius-sm: 6px;
@@ -52,6 +75,7 @@
   --panel-3: #2d3342;
   --border: #333a4a;
   --border-strong: #465068;
+  --tree-guide: #313849;
   --text: #e8ebf5;
   --text-2: #b2bbcf;
   --muted: #8792a8;
@@ -69,6 +93,27 @@
   --shadow: 0 18px 48px rgba(0, 0, 0, .5);
   --shadow-sm: 0 2px 10px rgba(0, 0, 0, .3);
   --ring: 0 0 0 3px rgba(125, 139, 255, .25);
+
+  /* 语法高亮（深色）：亮度提高，避免在深底上发灰 */
+  --syn-mark: #6f7a91;
+  --syn-mark-strong: #98a4bb;
+  --syn-heading: #9db4ff;
+  --syn-quote: #9aa4bb;
+  --syn-code: #7cd6e8;
+  --syn-code-bg: rgba(124, 214, 232, .12);
+  --syn-bold: #ffb08f;
+  --syn-italic: #c7a6ff;
+  --syn-strike: #7d879c;
+  --syn-link-text: #8fb6ff;
+  --syn-link-url: #7fe0c8;
+  --syn-image: #ffc078;
+  --syn-html: #ffc078;
+  --syn-hr: #6f7a91;
+  --syn-table: #7fe0c8;
+  --syn-list: #ffc078;
+  --syn-task: #69db7c;
+  --syn-escape: #ffa94d;
+  --syn-fence: #e8a54d;
 }
 
 * { box-sizing: border-box; }

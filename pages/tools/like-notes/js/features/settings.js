@@ -49,6 +49,9 @@
     var editingBinding = false;
     // 二维码区刷新入口：面板只构建一次，每次打开设置时手动刷新，保证显示已生效绑定
     var refreshQrRef = null;
+    // 「引用资源」页签的统计入口：只在切到该页签时才扫描正文，避免打开设置就扫全库
+    var refreshAssetRef = null;
+    var tabKeys = [];
     // 编辑表单时 token 会临时写到 ctx.binding（供仓库列表接口使用）；
     // 关闭面板时若没真正绑定，恢复到上次生效的 token，避免内存态与持久化配置脱节
     var tokenSnapshot = '';
@@ -88,8 +91,11 @@
         { key: 'general', label: t('settings.tab.general'), i18n: 'settings.tab.general', icon: 'settings' },
         { key: 'github', label: t('settings.tab.github'), i18n: 'settings.tab.github', icon: 'github' },
         { key: 'editor', label: t('settings.tab.editor'), i18n: 'settings.tab.editor', icon: 'code' },
+        { key: 'shortcuts', label: t('settings.tab.shortcuts'), i18n: 'settings.tab.shortcuts', icon: 'command' },
+        { key: 'assets', label: t('settings.tab.assets'), i18n: 'settings.tab.assets', icon: 'image' },
         { key: 'about', label: t('settings.tab.about'), i18n: 'settings.tab.about', icon: 'info' }
       ];
+      tabKeys = tabs.map(function (tab) { return tab.key; });
       tabs.forEach(function (tab) {
         // data-i18n 放在文本节点上：语言切换时不会清掉导航图标
         var label = el('span', { text: tab.label });
@@ -107,15 +113,18 @@
     function showTab(key) {
       currentTab = key;
       dialog.root.querySelectorAll('.tabs .tab').forEach(function (node, index) {
-        node.classList.toggle('active', ['general', 'github', 'editor', 'about'][index] === key);
+        node.classList.toggle('active', tabKeys[index] === key);
       });
       Object.keys(panels).forEach(function (k) { panels[k].hidden = k !== key; });
+      if (key === 'assets' && refreshAssetRef) refreshAssetRef();
     }
 
     function buildPanel(key) {
       if (key === 'general') return generalPanel();
       if (key === 'github') return githubPanel();
       if (key === 'editor') return editorPanel();
+      if (key === 'shortcuts') return shortcutsPanel();
+      if (key === 'assets') return assetsPanel();
       return aboutPanel();
     }
 
@@ -945,8 +954,255 @@
         ]),
         section('settings.editor.section.appearance', [
           UI.field(t('settings.editor.fontFamily'), fontFamily, 'settings.editor.fontFamily'),
+          toggle('syntaxHighlight', 'settings.editor.syntaxHighlight', true),
           toggle('spellCheck', 'settings.editor.spellCheck', false)
         ])
+      ]);
+    }
+
+    // 快捷键：逐项改绑/清除。点击键位后用下一个按键组合覆盖，Esc 取消、Backspace 清除；
+    // 两个动作撞同一个组合时，后设置的顶掉先设置的，并提示被顶掉的是哪个动作。
+    function shortcutsPanel() {
+      var Plan = App.ShortcutPlan;
+      var rows = {};
+      var capturingId = null;
+      var captureHandler = null;
+      var cancelHandler = null;
+
+      function bindings() { return Plan.resolve(ctx.settings); }
+
+      function refreshOne(id) {
+        var row = rows[id];
+        if (!row) return;
+        var spec = bindings()[id];
+        var capturing = capturingId === id;
+        row.btn.textContent = capturing
+          ? t('settings.shortcuts.capture')
+          : (spec ? Plan.format(spec) : t('settings.shortcuts.unbound'));
+        row.btn.classList.toggle('capturing', capturing);
+        row.btn.classList.toggle('unbound', !spec && !capturing);
+      }
+
+      function refreshAll() {
+        Object.keys(rows).forEach(refreshOne);
+      }
+
+      function stopCapture() {
+        if (captureHandler) document.removeEventListener('keydown', captureHandler, true);
+        if (cancelHandler) document.removeEventListener('mousedown', cancelHandler, true);
+        captureHandler = null;
+        cancelHandler = null;
+        var id = capturingId;
+        capturingId = null;
+        if (id) refreshOne(id);
+      }
+
+      function applyBinding(id, spec) {
+        var map = {};
+        var current = ctx.settings.shortcuts || {};
+        Object.keys(current).forEach(function (key) { map[key] = current[key]; });
+        var before = bindings();
+        var taken = null;
+        Object.keys(before).forEach(function (other) {
+          if (other !== id && spec && before[other] === spec) taken = other;
+        });
+        map[id] = spec;
+        if (taken) map[taken] = '';
+        stopCapture();
+        ctx.setSetting('shortcuts', map);
+        refreshAll();
+        if (taken) {
+          var def = Plan.defById(taken);
+          ctx.toast(t('toast.shortcutConflict', {
+            action: def ? t(def.i18n) : taken,
+            key: Plan.format(spec)
+          }), 'warn');
+        }
+      }
+
+      function startCapture(id) {
+        stopCapture();
+        capturingId = id;
+        refreshOne(id);
+        captureHandler = function (e) {
+          // 面板已经被关掉（重建对话框）时不再接收按键
+          if (!rows[id] || !document.body.contains(rows[id].btn)) { stopCapture(); return; }
+          if (e.key === 'Escape') {
+            e.preventDefault(); e.stopPropagation(); stopCapture(); return;
+          }
+          if (e.key === 'Backspace' || e.key === 'Delete') {
+            e.preventDefault(); e.stopPropagation(); applyBinding(id, ''); return;
+          }
+          var spec = Plan.fromEvent(e);
+          if (!spec) return; // 只按了修饰键，继续等待
+          e.preventDefault(); e.stopPropagation();
+          applyBinding(id, spec);
+        };
+        cancelHandler = function (e) {
+          var target = e.target;
+          if (target && target.closest && target.closest('.shortcut-key')) return;
+          stopCapture();
+        };
+        document.addEventListener('keydown', captureHandler, true);
+        document.addEventListener('mousedown', cancelHandler, true);
+      }
+
+      var list = el('div', { class: 'shortcut-list' });
+      Plan.DEFS.forEach(function (def) {
+        var label = el('span', { class: 'shortcut-label', text: t(def.i18n) });
+        label.setAttribute('data-i18n', def.i18n);
+        var btn = el('button', { type: 'button', class: 'shortcut-key' });
+        btn.setAttribute('aria-label', t(def.i18n));
+        btn.addEventListener('click', function () { startCapture(def.id); });
+        var clearBtn = el('button', { type: 'button', class: 'shortcut-clear' }, [UI.icon('close')]);
+        clearBtn.setAttribute('title', t('settings.shortcuts.clear'));
+        clearBtn.setAttribute('aria-label', t('settings.shortcuts.clear'));
+        clearBtn.addEventListener('click', function () { applyBinding(def.id, ''); });
+        rows[def.id] = { btn: btn, def: def };
+        list.appendChild(el('div', { class: 'shortcut-row' }, [
+          label,
+          el('div', { class: 'shortcut-control' }, [btn, clearBtn])
+        ]));
+      });
+      refreshAll();
+
+      var note = el('p', { class: 'muted shortcut-note', text: t('settings.shortcuts.note') });
+      note.setAttribute('data-i18n', 'settings.shortcuts.note');
+      var resetBtn = UI.button({
+        label: t('settings.shortcuts.resetAll'),
+        onClick: function () {
+          stopCapture();
+          ctx.setSetting('shortcuts', {});
+          refreshAll();
+        }
+      });
+      resetBtn.setAttribute('data-i18n', 'settings.shortcuts.resetAll');
+
+      return el('div', { class: 'settings-panel settings-panel-shortcuts' }, [
+        section('settings.shortcuts.section', [list]),
+        el('div', { class: 'shortcut-footer' }, [resetBtn]),
+        note
+      ]);
+    }
+
+    // 引用资源：列出本地缓存的所有资产，统计每张图被多少篇文档、多少处引用；
+    // 只有 0 引用的资产允许删除，删除会走现有的远端删除队列，不在这里自动清理引用。
+    function assetsPanel() {
+      var summary = el('p', { class: 'muted' });
+      var listHost = el('div', { class: 'asset-ref-list' });
+      var orphans = [];
+
+      var deleteAllBtn = UI.button({ label: t('settings.assets.deleteAll'), onClick: function () { deleteAll(); } });
+      deleteAllBtn.disabled = true;
+
+      function currentAssets() {
+        return (ctx.assets ? ctx.assets() : []).filter(function (a) { return a && a.path; });
+      }
+
+      function deleteOne(path) {
+        Promise.resolve(ctx.deleteAsset(path)).then(function (removed) {
+          if (removed) refresh();
+        });
+      }
+
+      function deleteAll() {
+        var paths = orphans.slice();
+        if (!paths.length) return;
+        UI.confirm(t('settings.assets.confirmDeleteAll', { count: paths.length }), {
+          title: t('settings.assets.deleteAll'), okLabel: t('common.delete'), danger: true
+        }).then(function (yes) {
+          if (!yes) return;
+          return ctx.deleteAssets(paths).then(function (count) {
+            ctx.toast(t('settings.assets.deleted', { count: count }), 'ok');
+            refresh();
+          });
+        });
+      }
+
+      function refresh() {
+        var assets = currentAssets();
+        var usage = {};
+        var known = {};
+        assets.forEach(function (asset) {
+          usage[asset.path] = { count: 0, docs: {} };
+          known[asset.path] = true;
+        });
+        summary.textContent = t('settings.assets.computing');
+        listHost.innerHTML = '';
+        // 流式扫描正文：只累计次数和相关文档名，不把正文留在内存里
+        var scan = ctx.storage && ctx.storage.scan
+          ? ctx.storage.scan('docBodies', function (record) {
+            var targets = App.AssetRefs.extractTargets(record.body || '');
+            for (var i = 0; i < targets.length; i++) {
+              var path = App.AssetRefs.resolveTarget(record.path, targets[i]);
+              if (!path || !known[path]) continue;
+              usage[path].count++;
+              usage[path].docs[record.path] = (usage[path].docs[record.path] || 0) + 1;
+            }
+          })
+          : Promise.resolve();
+        var done = function () { render(assets, usage); };
+        scan.then(done, done);
+      }
+
+      function render(assets, usage) {
+        orphans = assets.filter(function (a) { return !usage[a.path].count; }).map(function (a) { return a.path; });
+        summary.textContent = t('settings.assets.summary', { total: assets.length, orphans: orphans.length });
+        deleteAllBtn.disabled = orphans.length === 0;
+        listHost.innerHTML = '';
+        if (!assets.length) {
+          listHost.appendChild(el('p', { class: 'muted', text: t('settings.assets.empty') }));
+          return;
+        }
+        // 未引用的排在最前面，便于集中清理
+        assets.slice().sort(function (a, b) {
+          var oa = usage[a.path].count === 0;
+          var ob = usage[b.path].count === 0;
+          if (oa !== ob) return oa ? -1 : 1;
+          return a.path.localeCompare(b.path);
+        }).forEach(function (asset) {
+          listHost.appendChild(assetRow(asset, usage[asset.path]));
+        });
+      }
+
+      function assetRow(asset, info) {
+        var orphan = info.count === 0;
+        var name = String(asset.path).split('/').pop();
+        var docsBox = el('div', { class: 'asset-ref-docs', hidden: true });
+        Object.keys(info.docs).sort().forEach(function (docPath) {
+          docsBox.appendChild(el('div', { class: 'asset-ref-doc', text: docPath + ' ×' + info.docs[docPath] }));
+        });
+        var refBtn = el('button', {
+          type: 'button',
+          class: 'asset-ref-count' + (orphan ? ' is-orphan' : ''),
+          text: orphan ? t('settings.assets.unreferenced') : t('settings.assets.refs', { count: info.count }),
+          title: orphan ? '' : t('settings.assets.showDocs'),
+          onClick: function () { docsBox.hidden = !docsBox.hidden; }
+        });
+        refBtn.disabled = orphan;
+        var del = UI.button({ label: t('common.delete'), onClick: function () { deleteOne(asset.path); } });
+        del.disabled = !orphan;
+        if (!orphan) del.title = t('settings.assets.inUse');
+        return el('div', { class: 'asset-ref-row' + (orphan ? ' is-orphan' : '') }, [
+          el('div', { class: 'asset-ref-main' }, [
+            UI.icon(/^image\//.test(asset.mime || '') ? 'image' : 'file'),
+            el('span', { class: 'asset-ref-name', text: name }),
+            el('span', { class: 'asset-ref-size muted', text: App.AssetRefs.formatBytes(asset.size) }),
+            el('span', { style: { flex: '1' } }),
+            refBtn,
+            del
+          ]),
+          el('div', { class: 'asset-ref-path muted', text: asset.path }),
+          docsBox
+        ]);
+      }
+
+      refreshAssetRef = refresh;
+      return el('div', { class: 'settings-panel settings-panel-assets' }, [
+        el('p', { class: 'muted', text: t('settings.assets.desc') }),
+        summary,
+        deleteAllBtn,
+        listHost
       ]);
     }
 

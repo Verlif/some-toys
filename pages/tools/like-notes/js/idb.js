@@ -171,9 +171,25 @@
   function transactionPromise(transaction) {
     return new Promise(function (resolve, reject) {
       transaction.oncomplete = function () { resolve(); };
-      transaction.onerror = function () { reject(transaction.error || new Error('IndexedDB transaction failed')); };
-      transaction.onabort = function () { reject(transaction.error || new Error('IndexedDB transaction aborted')); };
+      transaction.onerror = function () { reject(tagQuota(transaction.error || new Error('IndexedDB transaction failed'))); };
+      transaction.onabort = function () { reject(tagQuota(transaction.error || new Error('IndexedDB transaction aborted'))); };
     });
+  }
+
+  /**
+   * 标记「空间写满」。DOMException 的 code 是只读的，不能直接改，
+   * 所以挂在 quota 上，由上层判断 err.quota 决定提示文案。
+   */
+  function tagQuota(err) {
+    if (!err) return err;
+    var name = String(err.name || '');
+    var quota = name === 'QuotaExceededError' ||
+      name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      Number(err.code) === 22;
+    if (quota) {
+      try { err.quota = true; } catch (e) { /* 冻结对象就退化成按名字判断 */ }
+    }
+    return err;
   }
 
   function fallbackKey(store, key) {
@@ -281,8 +297,10 @@
             var cursor = request.result;
             if (!cursor) return;
             count++;
-            try { onRecord(cursor.value); } catch (e) { /* 单条异常不中断扫描 */ }
-            cursor.continue();
+            var keep = true;
+            try { keep = onRecord(cursor.value) !== false; } catch (e) { /* 单条异常不中断扫描 */ }
+            // onRecord 返回 false 表示调用方已不需要后续数据（例如用户改了关键字），提前收工
+            if (keep) cursor.continue();
           };
           request.onerror = function () { reject(request.error || new Error('IndexedDB cursor failed')); };
           transaction.oncomplete = function () { resolve(count); };
@@ -321,12 +339,13 @@
             objectStore.put(record);
           });
           transaction.oncomplete = function () { resolve(); };
-          transaction.onerror = function () { reject(transaction.error || new Error('IndexedDB write failed')); };
-          transaction.onabort = function () { reject(transaction.error || new Error('IndexedDB write aborted')); };
+          transaction.onerror = function () { reject(tagQuota(transaction.error || new Error('IndexedDB write failed'))); };
+          transaction.onabort = function () { reject(tagQuota(transaction.error || new Error('IndexedDB write aborted'))); };
         });
       }
       var storage = ls();
       if (!storage) return Promise.resolve();
+      var failed = null;
       entries.forEach(function (entry) {
         var record = entry.value;
         if (!record || typeof record !== 'object') {
@@ -337,10 +356,18 @@
         }
         try { storage.setItem(fallbackKey(store, entry.key), JSON.stringify(record)); }
         catch (e) {
-          // 降级后端容量只有 ~5MB，写不进去时至少让用户看见，而不是静默丢数据
-          if (global.console) console.warn('[Storage] localStorage 写入失败（可能容量不足）：' + store + '/' + entry.key);
+          // 降级后端容量只有 ~5MB：记下第一条失败，循环结束后整体 reject，
+          // 让上层能提示用户，而不是写了一半又装作成功。
+          if (!failed) failed = e;
         }
       });
+      if (failed) {
+        if (global.console) console.warn('[Storage] localStorage 写入失败（可能容量不足）：' + store);
+        var quotaErr = new Error('localStorage 容量不足，' + store + ' 写入失败');
+        quotaErr.quota = true;
+        quotaErr.cause = failed;
+        return Promise.reject(quotaErr);
+      }
       return Promise.resolve();
     },
 
