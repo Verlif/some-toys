@@ -73,7 +73,8 @@
 .splitter::after {
   content: ''; position: absolute; inset: 0 -3px;
 }
-.splitter:hover, body.resizing .splitter { background: var(--accent); }
+.splitter:hover, body.resizing .splitter, .splitter:focus-visible { background: var(--accent); outline: none; }
+.splitter:focus-visible { box-shadow: 0 0 0 2px var(--accent-soft); }
 body.resizing { cursor: col-resize !important; user-select: none; }
 
 /* 活动栏 */
@@ -117,6 +118,14 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 }
 .doc-tab:hover { background: var(--panel); }
 .doc-tab.active { background: var(--bg); color: var(--text); border-top-color: var(--accent); }
+/* 拖拽排序：拖动中的标签半透明，插入位置用竖线提示 */
+.doc-tab.dragging { opacity: .45; }
+.doc-tab.drop-before::before, .doc-tab.drop-after::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); z-index: 5;
+}
+.doc-tab.drop-before::before { left: 0; }
+.doc-tab.drop-after::after { right: 0; }
+.doc-tab { position: relative; }
 .doc-tab-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .doc-status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none; margin-left: 6px; vertical-align: middle; box-shadow: 0 0 0 2px var(--panel); }
 .doc-status-dirty { background: var(--danger); }
@@ -274,16 +283,47 @@ body.resizing { cursor: col-resize !important; user-select: none; }
 .statusbar {
   display: flex; align-items: center; gap: 16px; padding: 0 14px;
   background: var(--panel-2); border-top: 1px solid var(--border);
-  font-size: 11px; color: var(--text-2);
+  font-size: 11px; line-height: 16px; color: var(--text-2);
   white-space: nowrap; overflow: hidden;
 }
+/* 所有条目统一固定行高与高度，按钮与纯文本才能落在同一水平线 */
+.statusbar > * { line-height: 16px; }
 .statusbar > span:not(.spacer) {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
 .statusbar > button { flex: none; }
 .statusbar .spacer { flex: 1; min-width: 0; }
-.log-toggle { border: none; background: transparent; color: var(--text-2); font-size: 11px; padding: 3px 7px; border-radius: var(--radius-sm); }
+/* 状态栏按钮：与文本同字体同高，去掉垂直 padding 避免文字上下偏移 */
+.log-toggle, .status-cursor {
+  border: none; background: transparent; color: var(--text-2);
+  font: inherit; font-size: 11px; line-height: 16px;
+  height: 16px; padding: 0 7px; border-radius: var(--radius-sm);
+}
 .log-toggle:hover { background: var(--panel-3); color: var(--text); }
+.status-cursor:hover { background: var(--panel-3); color: var(--accent); }
+.status-cursor:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* 待同步清单浮窗 */
+.status-pending.has-pending { cursor: help; }
+.status-pending:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pending-popover {
+  position: fixed; z-index: 60; width: min(380px, calc(100vw - 16px));
+  max-height: min(420px, calc(100vh - 60px)); overflow: auto;
+  background: var(--panel); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 10px 8px; font-size: 12px; color: var(--text);
+}
+.pending-popover[hidden] { display: none; }
+.pending-popover-title { font-weight: 700; padding: 2px 8px 8px; color: var(--text-2); }
+.pending-popover-row { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; border-radius: var(--radius-sm); }
+.pending-popover-row:hover { background: var(--panel-2); }
+.pending-popover-kind {
+  flex: none; font-size: 10px; color: var(--accent); background: var(--accent-soft);
+  border-radius: var(--radius-sm); padding: 2px 5px; line-height: 1.4;
+}
+.pending-popover-text { flex: 1; min-width: 0; }
+.pending-popover-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-popover-path { font-family: var(--font-mono); font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-popover-more { padding: 7px 8px 2px; color: var(--muted); font-size: 11px; text-align: center; }
 .log-panel {
   position: fixed; left: var(--activity-w); right: 0; bottom: var(--statusbar-h); max-height: 200px;
   overflow: auto; margin: 0; padding: 10px 16px; background: var(--panel); border-top: 1px solid var(--border);

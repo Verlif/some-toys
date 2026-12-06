@@ -12,6 +12,9 @@
   var KEY_FOLDERS = 'docs-kb:folders';
   var KEY_LAST_SYNC = 'docs-kb:lastSync';
   var KEY_PINNED = 'docs-kb:pinnedTabs';
+  var KEY_TAB_META = 'docs-kb:tabMeta';
+  var KEY_TAB_ORDER = 'docs-kb:tabOrder';
+  var KEY_OFFLINE = 'docs-kb:offline';
   var TREE_TTL = 60 * 1000;
   var mobileQuery = window.matchMedia ? window.matchMedia('(max-width: 820px)') : null;
 
@@ -24,6 +27,7 @@
     // 快捷键覆盖表：动作 id → 键位；空字符串表示用户主动关闭该动作的快捷键
     shortcuts: {},
     sidebarWidth: 272, outlineWidth: 236,
+    maxPinnedTabs: 8, maxTabs: 20,
     maxFetch: 40, maxRetries: 2, requestTimeout: 30, syncTimeout: 120,
     // 内部兼容标记：旧版本默认关闭括号补全，升级后首次加载时迁移一次
     smartKeysVersion: 1
@@ -41,6 +45,8 @@
     syncing: false,
     activePath: null,
     tabs: [],
+    tabOrder: [],
+    tabMeta: {},
     pinned: [],
     dirty: {},
     logs: [],
@@ -66,6 +72,7 @@
       return Promise.all([
         storage.kvGet(KEY_SETTINGS), storage.kvGet(KEY_BINDING), storage.kvGet(KEY_FOLDERS),
         storage.kvGet(KEY_LAST_SYNC), storage.kvGet(KEY_PINNED),
+        storage.kvGet(KEY_TAB_META), storage.kvGet(KEY_TAB_ORDER), storage.kvGet(KEY_OFFLINE),
         storage.getAll('assets'), storage.getAll('assetPending'), storage.getAll('assetDeletes')
       ]);
     }).then(function (values) {
@@ -96,14 +103,18 @@
       });
       state.lastSync = Number(values[3]) || 0;
       state.pinned = Array.isArray(values[4]) ? values[4] : [];
-      state.assets = Array.isArray(values[5]) ? values[5] : [];
+      state.tabMeta = values[5] && typeof values[5] === 'object' ? values[5] : {};
+      state.tabOrder = Array.isArray(values[6]) ? values[6].filter(function (p) { return typeof p === 'string'; }) : [];
+      // 离线状态跨刷新保留：显式存过 false/true 才覆盖默认在线
+      state.offline = values[7] === undefined || values[7] === null ? false : !!values[7];
+      state.assets = Array.isArray(values[8]) ? values[8] : [];
       function paths(value) {
         return (Array.isArray(value) ? value : [])
           .map(function (item) { return item && item.path ? String(item.path) : (typeof item === 'string' ? item : ''); })
           .filter(Boolean);
       }
-      state.pendingAssets = paths(values[6]);
-      state.pendingAssetDeletes = paths(values[7]);
+      state.pendingAssets = paths(values[9]);
+      state.pendingAssetDeletes = paths(values[10]);
     }).catch(function () { /* 存储不可用时保留默认值 */ });
   }
 
@@ -271,6 +282,7 @@
     refreshExplorer();
     renderTabs();
     updateHeader();
+    updateDocStats();
     if (editor) editor.renderPreview();
   }
 
@@ -1097,8 +1109,16 @@
   function openDoc(path) {
     var doc = store.get(path);
     if (!doc) return;
-    if (state.tabs.indexOf(path) < 0) state.tabs.push(path);
+    if (state.tabs.indexOf(path) < 0) {
+      state.tabs.push(path);
+      if (state.tabOrder.indexOf(path) < 0) state.tabOrder.push(path);
+    }
     state.activePath = path;
+    // 每次回到标签都刷新最后打开时间（用于超限淘汰）
+    state.tabMeta[path] = { lastOpened: Date.now() };
+    writeJSON(KEY_TAB_META, state.tabMeta);
+    writeJSON(KEY_TAB_ORDER, state.tabOrder);
+    enforceTabLimits();
     // 正文按需从 docBodies 载入，不再依赖启动时全量进内存。
     // 读取是异步的，用令牌防止快速切换文档时旧的读取结果覆盖新文档。
     var token = ++state.openToken;
@@ -1120,6 +1140,52 @@
     writeJSON(KEY_PINNED, state.pinned);
   }
 
+  function writeTabOrder() { writeJSON(KEY_TAB_ORDER, state.tabOrder); }
+
+  /** 重命名 / 移动后同步 tabs、顺序与打开时间里的路径 */
+  function renamePathInTabs(oldPath, newPath) {
+    state.tabs = state.tabs.map(function (p) { return p === oldPath ? newPath : p; });
+    state.tabOrder = state.tabOrder.map(function (p) { return p === oldPath ? newPath : p; });
+    if (Object.prototype.hasOwnProperty.call(state.tabMeta, oldPath)) {
+      state.tabMeta[newPath] = state.tabMeta[oldPath];
+      delete state.tabMeta[oldPath];
+      writeJSON(KEY_TAB_META, state.tabMeta);
+    }
+    writeTabOrder();
+  }
+
+  /**
+   * 按设置里的上限裁剪标签：固定 / 非固定分别算，
+   * 超出时淘汰最久未打开且非活动的标签。
+   */
+  function enforceTabLimits() {
+    var plan = App.TabPlan;
+    if (!plan) return;
+    var result = plan.enforceLimits(state.tabOrder, state.pinned, state.tabMeta, {
+      pinned: state.settings.maxPinnedTabs,
+      unpinned: state.settings.maxTabs
+    }, state.activePath);
+    if (!result.removed.length) return;
+    result.removed.forEach(function (path) {
+      var i = state.tabs.indexOf(path);
+      if (i >= 0) state.tabs.splice(i, 1);
+      if (state.pinned.indexOf(path) >= 0) {
+        state.pinned = state.pinned.filter(function (p) { return p !== path; });
+        writeJSON(KEY_PINNED, state.pinned);
+      }
+      delete state.tabMeta[path];
+    });
+    state.tabOrder = result.kept;
+    writeJSON(KEY_TAB_META, state.tabMeta);
+    writeTabOrder();
+    if (state.activePath && state.tabs.indexOf(state.activePath) < 0) {
+      state.activePath = state.tabs[state.tabs.length - 1] || null;
+      if (state.activePath) openDoc(state.activePath);
+      else editor.clear();
+    }
+    toast(t('tab.limitReached', { count: result.removed.length }), 'warn');
+  }
+
   function closeTab(path) {
     var index = state.tabs.indexOf(path);
     if (index < 0) return;
@@ -1128,6 +1194,10 @@
       if (doc && state.activePath === path) saveActive(true);
     }
     state.tabs.splice(index, 1);
+    state.tabOrder = App.TabPlan.remove(state.tabOrder, [path]);
+    writeTabOrder();
+    delete state.tabMeta[path];
+    writeJSON(KEY_TAB_META, state.tabMeta);
     if (state.pinned.indexOf(path) >= 0) writePinned(state.pinned.filter(function (p) { return p !== path; }));
     if (state.activePath === path) {
       state.activePath = state.tabs[Math.max(0, index - 1)] || null;
@@ -1143,10 +1213,12 @@
     paths.slice().forEach(function (path) { closeTab(path); });
   }
 
-  function togglePin(path) {
+  function togglePin(path, pin) {
     var index = state.pinned.indexOf(path);
-    if (index >= 0) writePinned(state.pinned.filter(function (p) { return p !== path; }));
-    else writePinned(state.pinned.concat([path]));
+    var shouldPin = pin === undefined ? index < 0 : !!pin;
+    if (shouldPin && index < 0) writePinned(state.pinned.concat([path]));
+    else if (!shouldPin && index >= 0) writePinned(state.pinned.filter(function (p) { return p !== path; }));
+    enforceTabLimits();
     renderTabs();
   }
 
@@ -1263,7 +1335,7 @@
       if (state.dirty[path]) saveActive(true);
       store.rename(path, target, name.trim());
       scheduleAutoSync();
-      state.tabs = state.tabs.map(function (p) { return p === path ? target : p; });
+      renamePathInTabs(path, target);
       if (state.pinned.indexOf(path) >= 0) writePinned(state.pinned.map(function (p) { return p === path ? target : p; }));
       if (state.activePath === path) state.activePath = target;
       openDoc(target);
@@ -1278,7 +1350,7 @@
     if (dir && state.folders.indexOf(dir) < 0) addFolder(dir, true);
     store.rename(oldPath, newPath);
     scheduleAutoSync();
-    state.tabs = state.tabs.map(function (p) { return p === oldPath ? newPath : p; });
+    renamePathInTabs(oldPath, newPath);
     if (state.pinned.indexOf(oldPath) >= 0) writePinned(state.pinned.map(function (p) { return p === oldPath ? newPath : p; }));
     if (state.activePath === oldPath) state.activePath = newPath;
     openDoc(newPath);
@@ -1301,6 +1373,10 @@
       scheduleAutoSync();
       delete state.dirty[path];
       state.tabs = state.tabs.filter(function (p) { return p !== path; });
+      state.tabOrder = App.TabPlan.remove(state.tabOrder, [path]);
+      writeTabOrder();
+      delete state.tabMeta[path];
+      writeJSON(KEY_TAB_META, state.tabMeta);
       if (state.pinned.indexOf(path) >= 0) writePinned(state.pinned.filter(function (p) { return p !== path; }));
       if (state.activePath === path) {
         state.activePath = state.tabs[state.tabs.length - 1] || null;
@@ -1988,12 +2064,66 @@
     if (!client || !state.binding.owner || !state.binding.repo) {
       log(t('log.historyNeedBind')); toast(t('log.historyNeedBind'), 'warn'); return;
     }
-    var listNode = el('div', { style: { minWidth: '230px', borderRight: '1px solid var(--border)', paddingRight: '8px' } });
-    var detail = el('div', { class: 'markdown-body', style: { flex: '1', overflow: 'auto' } });
+    var listNode = el('div', { class: 'history-list' });
+    var detail = el('div', { class: 'history-detail markdown-body' });
+    var splitter = el('div', {
+      class: 'history-splitter', role: 'separator', tabindex: '0',
+      'aria-orientation': 'vertical', 'aria-label': t('history.splitter'),
+      title: t('history.splitterHint')
+    });
     var titleNode = el('h3', { text: t('history.title') });
-    var body = el('div', { style: { display: 'flex', gap: '14px', minHeight: '360px' } }, [listNode, detail]);
+    var body = el('div', { class: 'history-body' }, [listNode, splitter, detail]);
     var dialog = UI.modal({ title: t('history.title'), wide: true, content: [body], actions: [] });
     titleNode.textContent = t('history.select');
+
+    // 左栏宽度：180–480px，且始终给右栏留至少 320px；拖拽与键盘都能调
+    var MIN_LIST = 180, MAX_LIST = 480, MIN_DETAIL = 320, STEP = 16;
+    var listWidth = 260;
+    function clampWidth(value) {
+      var hostWidth = body.clientWidth || 900;
+      var upper = Math.max(MIN_LIST, Math.min(MAX_LIST, hostWidth - MIN_DETAIL - 10));
+      return Math.max(MIN_LIST, Math.min(upper, Math.round(value)));
+    }
+    function applyWidth(value) {
+      listWidth = clampWidth(value);
+      listNode.style.width = listWidth + 'px';
+      splitter.setAttribute('aria-valuenow', String(listWidth));
+      splitter.setAttribute('aria-valuemin', String(MIN_LIST));
+      splitter.setAttribute('aria-valuemax', String(clampWidth(MAX_LIST)));
+    }
+    applyWidth(listWidth);
+
+    splitter.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      var startX = e.clientX;
+      var startWidth = listWidth;
+      if (splitter.setPointerCapture) {
+        try { splitter.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+      splitter.classList.add('dragging');
+      document.body.classList.add('resizing');
+      function move(ev) { applyWidth(startWidth + ev.clientX - startX); }
+      function up() {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        document.removeEventListener('pointercancel', up);
+        splitter.classList.remove('dragging');
+        document.body.classList.remove('resizing');
+      }
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+      document.addEventListener('pointercancel', up);
+    });
+    splitter.addEventListener('keydown', function (e) {
+      var delta = 0;
+      if (e.key === 'ArrowLeft') delta = -STEP;
+      else if (e.key === 'ArrowRight') delta = STEP;
+      else if (e.key === 'Home') delta = MIN_LIST - listWidth;
+      else if (e.key === 'End') delta = clampWidth(MAX_LIST) - listWidth;
+      else return;
+      e.preventDefault();
+      applyWidth(listWidth + (e.shiftKey ? delta * 4 : delta));
+    });
     listNode.appendChild(el('div', { class: 'muted', text: t('history.loading') }));
     client.listCommits(path, 30).then(function (commits) {
       listNode.innerHTML = '';
@@ -2009,7 +2139,7 @@
               if (!file) return;
               var parsed = DocsStore.parse(file.content);
               var header = el('div', { class: 'muted', style: { marginBottom: '12px' } }, [
-                el('div', { text: commit.date + ' · ' + commit.author }),
+                el('div', { text: App.DateTime.format(commit.date) + ' · ' + commit.author }),
                 el('div', { class: 'mono', text: commit.message })
               ]);
               detail.innerHTML = '';
@@ -2033,7 +2163,7 @@
         }, [
           el('div', { style: { overflow: 'hidden' } }, [
             el('div', { class: 'tree-label', text: commit.message.split('\n')[0] || commit.sha.slice(0, 7) }),
-            el('div', { class: 'tree-meta', text: (commit.date || '').slice(0, 16) + ' · ' + commit.author })
+            el('div', { class: 'tree-meta', text: App.DateTime.format(commit.date) + ' · ' + commit.author })
           ])
         ]);
         listNode.appendChild(item);
@@ -2150,12 +2280,83 @@
         onContextmenu: function (e) { showTabMenu(e, path); }
       }, children);
     }
+    // 按 tabOrder 显示；tabs 里有但 order 里没有的（旧数据）补到末尾
     state.tabs.forEach(function (path) {
+      if (state.tabOrder.indexOf(path) < 0) state.tabOrder.push(path);
+    });
+    if (state.tabOrder.length) writeTabOrder();
+    state.tabOrder.forEach(function (path) {
+      if (state.tabs.indexOf(path) < 0) return;
       var tab = makeTab(path, state.pinned.indexOf(path) >= 0);
       if (!tab) return;
       (state.pinned.indexOf(path) >= 0 ? pinnedBar : bar).appendChild(tab);
     });
     pinnedBar.hidden = state.pinned.length === 0;
+    wireTabDrag(bar, pinnedBar);
+  }
+
+  /** 标签拖拽：同栏排序 + 跨固定栏切换固定状态 */
+  function wireTabDrag(bar, pinnedBar) {
+    [bar, pinnedBar].forEach(function (container) {
+      Array.prototype.forEach.call(container.querySelectorAll('.doc-tab'), function (tab) {
+        tab.draggable = true;
+        tab.addEventListener('dragstart', function (e) {
+          e.dataTransfer.setData('text/plain', tab.dataset.path);
+          e.dataTransfer.effectAllowed = 'move';
+          tab.classList.add('dragging');
+        });
+        tab.addEventListener('dragend', function () {
+          tab.classList.remove('dragging');
+          clearDropHints();
+        });
+        tab.addEventListener('dragover', function (e) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          showDropHint(tab, e.clientX < tab.getBoundingClientRect().left + tab.offsetWidth / 2);
+        });
+        tab.addEventListener('drop', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          var path = e.dataTransfer.getData('text/plain');
+          if (!path || state.tabs.indexOf(path) < 0 || path === tab.dataset.path) { clearDropHints(); return; }
+          var before = tab.classList.contains('drop-before');
+          applyTabDrop(path, tab.dataset.path, before, container === pinnedBar);
+          clearDropHints();
+        });
+      });
+      container.addEventListener('dragover', function (e) { e.preventDefault(); });
+      container.addEventListener('drop', function (e) {
+        e.preventDefault();
+        var path = e.dataTransfer.getData('text/plain');
+        if (!path || e.target !== container) return;
+        applyTabDrop(path, null, false, container === pinnedBar);
+        clearDropHints();
+      });
+    });
+  }
+
+  function clearDropHints() {
+    document.querySelectorAll('.doc-tab.drop-before, .doc-tab.drop-after').forEach(function (node) {
+      node.classList.remove('drop-before', 'drop-after');
+    });
+  }
+
+  function showDropHint(tab, before) {
+    clearDropHints();
+    tab.classList.add(before ? 'drop-before' : 'drop-after');
+  }
+
+  /** 把 path 放到 target 前/后；target 为空表示放到容器末尾。toPinned 表示目标容器是否固定栏 */
+  function applyTabDrop(path, target, before, toPinned) {
+    state.tabOrder = App.TabPlan.reorder(state.tabOrder, path, target, before);
+    if (toPinned && state.pinned.indexOf(path) < 0) state.pinned = state.pinned.concat([path]);
+    if (!toPinned && state.pinned.indexOf(path) >= 0) {
+      state.pinned = state.pinned.filter(function (p) { return p !== path; });
+    }
+    writeJSON(KEY_PINNED, state.pinned);
+    writeTabOrder();
+    enforceTabLimits();
+    renderTabs();
   }
 
   function replaceButtonIcon(button, name) {
@@ -2191,10 +2392,118 @@
     if (dom.syncLabel) dom.syncLabel.textContent = t(state.syncing ? 'header.syncing' : 'header.sync');
   }
 
+  /** 状态栏：当前文档统计 + 光标位置（行:列） */
+  function updateDocStats() {
+    if (!editor) return;
+    var doc = activeDoc();
+    if (dom.statusDocStats) {
+      if (doc && editor.getStats) {
+        var s = editor.getStats();
+        dom.statusDocStats.textContent = t('status.docStats', {
+          lines: s.lines, chars: s.chars, words: s.words
+        });
+      } else {
+        dom.statusDocStats.textContent = '';
+      }
+    }
+    if (dom.statusCursor) {
+      var c = doc && editor.getCursor ? editor.getCursor() : { line: 1, col: 1 };
+      dom.statusCursor.textContent = t('status.cursor', { line: c.line, col: c.col });
+    }
+  }
+
+  function onCursorChange() { updateDocStats(); }
+
+  /** 点击状态栏光标位置：输入 行 或 行:列 快速跳转 */
+  function gotoLinePrompt() {
+    if (!editor || !activeDoc()) return;
+    UI.prompt(t('status.gotoLineHint'), '', { title: t('status.gotoLine') }).then(function (input) {
+      if (input === null) return;
+      var m = String(input).trim().match(/^(\d+)(?:[:：](\d+))?$/);
+      if (!m) { toast(t('status.gotoInvalid'), 'warn'); return; }
+      editor.goto(Number(m[1]), m[2] ? Number(m[2]) : 1);
+      updateDocStats();
+    });
+  }
+
+  /** 构造待同步清单：文档（含删除）+ 资产上传 / 删除，最多 20 条，多出的折叠 */
+  function buildPendingItems() {
+    var items = [];
+    store.pendingList().forEach(function (item) {
+      var doc = item.doc || {};
+      var name = doc.title || String(item.path).split('/').pop();
+      items.push({
+        kind: item.op === 'delete' ? 'delete' : 'doc',
+        name: name,
+        path: item.path
+      });
+    });
+    state.pendingAssets.forEach(function (path) {
+      items.push({ kind: 'upload', name: String(path).split('/').pop(), path: path });
+    });
+    state.pendingAssetDeletes.forEach(function (path) {
+      items.push({ kind: 'assetDelete', name: String(path).split('/').pop(), path: path });
+    });
+    return items;
+  }
+
+  function updatePendingPopover(count) {
+    var node = dom.pendingPopover;
+    if (!node) return;
+    if (!count) { node.hidden = true; node.innerHTML = ''; return; }
+    var items = buildPendingItems();
+    var MAX = 20;
+    var shown = items.slice(0, MAX);
+    var frag = document.createDocumentFragment();
+    frag.appendChild(el('div', { class: 'pending-popover-title', text: t('status.pendingTitle', { count: count }) }));
+    shown.forEach(function (item) {
+      frag.appendChild(el('div', { class: 'pending-popover-row' }, [
+        el('span', { class: 'pending-popover-kind', text: t('status.pendingKind.' + item.kind) }),
+        el('div', { class: 'pending-popover-text' }, [
+          el('div', { class: 'pending-popover-name', text: item.name }),
+          el('div', { class: 'pending-popover-path', text: item.path })
+        ])
+      ]));
+    });
+    if (items.length > MAX) {
+      frag.appendChild(el('div', {
+        class: 'pending-popover-more',
+        text: t('status.pendingMore', { count: items.length - MAX })
+      }));
+    }
+    node.innerHTML = '';
+    node.appendChild(frag);
+  }
+
+  var pendingHideTimer = null;
+  function showPendingPopover() {
+    var node = dom.pendingPopover;
+    if (!node || !dom.statusPending || !dom.statusPending.classList.contains('has-pending')) return;
+    if (pendingHideTimer) { clearTimeout(pendingHideTimer); pendingHideTimer = null; }
+    node.hidden = false;
+    // 定位到待同步项上方，左边缘对齐，避免超出视口
+    var rect = dom.statusPending.getBoundingClientRect();
+    var left = Math.max(8, Math.min(rect.left, window.innerWidth - node.offsetWidth - 8));
+    node.style.left = left + 'px';
+    node.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
+  }
+  function hidePendingPopover(delay) {
+    if (pendingHideTimer) clearTimeout(pendingHideTimer);
+    pendingHideTimer = setTimeout(function () {
+      if (dom.pendingPopover) dom.pendingPopover.hidden = true;
+      pendingHideTimer = null;
+    }, delay === undefined ? 120 : delay);
+  }
+
   function updateStatus() {
     var stats = store.stats();
     if (dom.statusDocs) dom.statusDocs.textContent = t('status.docs') + ': ' + stats.count;
-    if (dom.statusPending) dom.statusPending.textContent = t('status.pending') + ': ' + (stats.pending + state.pendingAssets.length + state.pendingAssetDeletes.length);
+    var pendingCount = stats.pending + state.pendingAssets.length + state.pendingAssetDeletes.length;
+    if (dom.statusPending) {
+      dom.statusPending.textContent = t('status.pending') + ': ' + pendingCount;
+      dom.statusPending.classList.toggle('has-pending', pendingCount > 0);
+    }
+    updatePendingPopover(pendingCount);
     if (dom.statusUpdated) {
       dom.statusUpdated.textContent = stats.updatedAt
         ? t('status.updated') + ': ' + new Date(stats.updatedAt).toLocaleString()
@@ -2234,6 +2543,7 @@
     } else if (dom.rateStatus) {
       dom.rateStatus.textContent = t('status.localMode');
     }
+    updateDocStats();
   }
 
   function buildActivityBar() {
@@ -2282,6 +2592,7 @@
   function wireHeader() {
     dom.offlineBtn = el('button', { class: 'btn btn-sm', onClick: function () {
       state.offline = !state.offline;
+      writeJSON(KEY_OFFLINE, state.offline);
       if (state.offline) clearAutoSyncTimer();
       else scheduleAutoSync();
       updateHeader();
@@ -2406,40 +2717,67 @@
     window.addEventListener('scroll', hide, true);
   }
 
-  /** 侧栏 / 大纲之间的拖拽分割线，宽度持久化到设置里 */
+  /** 侧栏 / 大纲之间的拖拽分割线，宽度持久化到设置里；同时支持键盘方向键微调 */
   function wireSplitters() {
     function bind(id, side) {
       var node = document.getElementById(id);
       if (!node) return;
+      var cssVar = side === 'sidebar' ? '--sidebar-w' : '--outline-w';
+      var settingKey = side === 'sidebar' ? 'sidebarWidth' : 'outlineWidth';
+      var defaultValue = side === 'sidebar' ? 272 : 236;
+      var MAX = side === 'sidebar' ? 520 : 480;
+      var STEP = 16;
+
+      function current() { return state.settings[settingKey] || defaultValue; }
+      function setWidth(value, persist) {
+        value = Math.max(160, Math.min(MAX, Math.round(value)));
+        dom.workspace.style.setProperty(cssVar, value + 'px');
+        node.setAttribute('aria-valuenow', String(value));
+        node.setAttribute('aria-valuemin', '160');
+        node.setAttribute('aria-valuemax', String(MAX));
+        if (persist && value !== current()) setSetting(settingKey, value);
+      }
+      // 初始化 aria 状态
+      setWidth(current(), false);
+
       node.addEventListener('pointerdown', function (e) {
         if (mobileQuery && mobileQuery.matches) return;
         e.preventDefault();
-        var workspaceRect = dom.workspace.getBoundingClientRect();
         var startX = e.clientX;
-        var startWidth = side === 'sidebar'
-          ? (state.settings.sidebarWidth || 272)
-          : (state.settings.outlineWidth || 236);
+        var startWidth = current();
         var preview = startWidth;
         if (node.setPointerCapture) {
           try { node.setPointerCapture(e.pointerId); } catch (err) {}
         }
         document.body.classList.add('resizing');
         function move(ev) {
-          var value = side === 'sidebar'
-            ? startWidth + ev.clientX - startX
-            : startWidth - (ev.clientX - startX);
-          value = Math.max(160, Math.min(side === 'sidebar' ? 520 : 480, Math.round(value)));
-          preview = value;
-          dom.workspace.style.setProperty(side === 'sidebar' ? '--sidebar-w' : '--outline-w', value + 'px');
+          var delta = ev.clientX - startX;
+          // 侧栏在左，右移变宽；大纲在右，左移变宽
+          preview = side === 'sidebar' ? startWidth + delta : startWidth - delta;
+          setWidth(preview, false);
         }
         function up() {
           document.removeEventListener('pointermove', move);
           document.removeEventListener('pointerup', up);
+          document.removeEventListener('pointercancel', up);
           document.body.classList.remove('resizing');
-          if (preview !== startWidth) setSetting(side === 'sidebar' ? 'sidebarWidth' : 'outlineWidth', preview);
+          setWidth(preview, true);
         }
         document.addEventListener('pointermove', move);
         document.addEventListener('pointerup', up);
+        document.addEventListener('pointercancel', up);
+      });
+
+      node.addEventListener('keydown', function (e) {
+        if (mobileQuery && mobileQuery.matches) return;
+        var delta = 0;
+        if (e.key === 'ArrowLeft') delta = -(side === 'sidebar' ? STEP : -STEP);
+        else if (e.key === 'ArrowRight') delta = (side === 'sidebar' ? STEP : -STEP);
+        else if (e.key === 'Home') delta = 160 - current();
+        else if (e.key === 'End') delta = MAX - current();
+        else return;
+        e.preventDefault();
+        setWidth(current() + (e.shiftKey ? delta * 4 : delta), true);
       });
     }
     bind('sidebarSplitter', 'sidebar');
@@ -2459,7 +2797,10 @@
     dom.mobileSegment = document.getElementById('mobileSegment');
     dom.statusDocs = document.getElementById('statusDocs');
     dom.statusPending = document.getElementById('statusPending');
+    dom.pendingPopover = document.getElementById('pendingPopover');
     dom.statusUpdated = document.getElementById('statusUpdated');
+    dom.statusDocStats = document.getElementById('statusDocStats');
+    dom.statusCursor = document.getElementById('statusCursor');
     dom.rateStatus = document.getElementById('rateStatus');
     dom.logPanel = document.getElementById('logPanel');
     dom.brand = document.querySelector('.brand');
@@ -2502,7 +2843,8 @@
       openDoc: openDoc, createDoc: createDoc, renameDoc: renameDoc, deleteDoc: deleteDoc,
       createFolder: createFolder, renameFolder: renameFolder, deleteFolder: deleteFolder,
       moveDoc: moveDoc, moveDocPrompt: moveDocPrompt,
-      onEditorInput: onEditorInput, saveActive: saveActive, resolveConflict: resolveConflict,
+      onEditorInput: onEditorInput, onCursorChange: onCursorChange,
+      saveActive: saveActive, resolveConflict: resolveConflict,
       showHistory: showHistory, syncNow: syncNow, refreshExplorer: refreshExplorer
     };
 
@@ -2599,6 +2941,19 @@
       dom.logPanel.hidden = !dom.logPanel.hidden;
       if (!dom.logPanel.hidden) dom.logPanel.textContent = state.logs.join('\n');
     });
+    if (dom.statusCursor) dom.statusCursor.addEventListener('click', gotoLinePrompt);
+    if (dom.statusPending) {
+      dom.statusPending.addEventListener('mouseenter', showPendingPopover);
+      dom.statusPending.addEventListener('mouseleave', function () { hidePendingPopover(); });
+      dom.statusPending.addEventListener('focus', showPendingPopover);
+      dom.statusPending.addEventListener('blur', function () { hidePendingPopover(0); });
+    }
+    if (dom.pendingPopover) {
+      dom.pendingPopover.addEventListener('mouseenter', function () {
+        if (pendingHideTimer) { clearTimeout(pendingHideTimer); pendingHideTimer = null; }
+      });
+      dom.pendingPopover.addEventListener('mouseleave', function () { hidePendingPopover(); });
+    }
     document.addEventListener('keydown', function (e) {
       // 输入法组合期与已经被别的处理逻辑消费掉的事件不再接管
       if (e.defaultPrevented || e.isComposing || e.key === 'Process') return;

@@ -326,6 +326,7 @@
         item.style.right = '0';
         item.style.top = (i * view.rowH) + 'px';
         item.style.height = view.rowH + 'px';
+        // 行内缩进与 CSS 的 --tree-indent（14px）保持一致，引导线才能与箭头对齐
         item.style.paddingLeft = (7 + row.depth * 14) + 'px';
         // 层级指引线按深度递给 CSS（::before 画竖线），让文件夹归属一眼可见
         item.style.setProperty('--depth', row.depth);

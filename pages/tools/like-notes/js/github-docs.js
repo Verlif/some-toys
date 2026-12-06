@@ -723,11 +723,12 @@
   /** 提交历史：仅当用户打开历史弹窗时调用，结果缓存 5 分钟 */
   GitHubDocs.prototype.listCommits = function (relPath, limit) {
     if (!this.owner || !this.repo) return Promise.resolve([]);
+    var self = this;
     var fullPath = (this.rootDir ? this.rootDir + '/' : '') + String(relPath).replace(/^\/+/, '');
     var path = '/repos/' + enc(this.owner) + '/' + enc(this.repo) + '/commits' +
       '?path=' + enc(fullPath) + '&sha=' + enc(this.branch) + '&per_page=' + (limit || 30);
     return this._get(path, { ttl: DEFAULT_TTL }).then(function (res) {
-      return (res.data || []).map(function (item) {
+      var commits = (res.data || []).map(function (item) {
         var commit = item.commit || {};
         var author = commit.author || {};
         return {
@@ -738,6 +739,50 @@
           url: item.html_url || ''
         };
       });
+      if (!commits.length) return commits;
+      // GH 的 commits?path 偶尔会把无关提交一起返回（批量/合并提交等）。
+      // 逐条核对提交实际改动的文件，保留确实改过这篇文档的提交。
+      return self._filterCommitsByPath(commits, fullPath).then(function (kept) {
+        return kept.length ? kept : commits;
+      });
+    });
+  };
+
+  /**
+   * 核对每条提交是否真的改动了目标路径（方案 A）。
+   * 对单条提交详情接口并发请求，拿到该提交的 files 清单后按路径判定；
+   * 请求失败或数据缺失时保守保留该提交，避免误删历史。
+   */
+  GitHubDocs.prototype._filterCommitsByPath = function (commits, fullPath) {
+    var self = this;
+    var base = '/repos/' + enc(this.owner) + '/' + enc(this.repo) + '/commits/';
+    var flags = new Array(commits.length);
+    var index = 0;
+    var CONCURRENCY = 4;
+
+    function worker() {
+      if (index >= commits.length) return Promise.resolve();
+      var i = index++;
+      var sha = commits[i].sha;
+      // 单条提交详情：含 files[]。TTL 用默认值即可，缓存 5 分钟。
+      return self._get(base + enc(sha), { ttl: DEFAULT_TTL }).then(function (res) {
+        var files = ((res.data || {}).files) || [];
+        if (!files.length) return true; // 没给 files：保守保留
+        return files.some(function (f) {
+          var name = f.filename || '';
+          if (name === fullPath) return true;
+          // 移动/重命名时旧路径也算相关
+          var prev = f.previous_filename || f.previous || '';
+          return prev === fullPath;
+        });
+      }).catch(function () { return true; }) // 校验失败：保守保留
+        .then(function (keep) { flags[i] = keep; return worker(); });
+    }
+
+    var workers = [];
+    for (var w = 0; w < Math.min(CONCURRENCY, commits.length); w++) workers.push(worker());
+    return Promise.all(workers).then(function () {
+      return commits.filter(function (commit, i) { return flags[i] !== false; });
     });
   };
 

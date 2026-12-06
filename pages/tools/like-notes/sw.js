@@ -33,6 +33,8 @@ var PRECACHE = [
   'js/push-plan.js',
   'js/search-plan.js',
   'js/tree-plan.js',
+  'js/tab-plan.js',
+  'js/date-utils.js',
   'js/asset-refs.js',
   'js/syntax-plan.js',
   'js/undo-plan.js',

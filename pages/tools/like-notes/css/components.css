@@ -91,6 +91,21 @@
 .modal-note { font-size: 12px; color: var(--text-2); white-space: pre-line; background: var(--panel-2); padding: 11px 13px; border-radius: var(--radius-sm); border: 1px solid var(--border); line-height: 1.65; }
 .modal-help { width: min(720px, 100%); }
 
+/* ---------- 历史版本弹窗 ---------- */
+.history-body { display: flex; gap: 0; min-height: 360px; height: min(560px, calc(100vh - 180px)); }
+.history-list { flex: 0 0 auto; width: 260px; min-width: 0; overflow: auto; padding-right: 8px; }
+.history-detail { flex: 1; min-width: 0; overflow: auto; padding-left: 14px; }
+/* 可拖拽分隔条：一条细线 + 加宽命中区，hover / 拖动 / 键盘聚焦时高亮 */
+.history-splitter {
+  flex: 0 0 6px; align-self: stretch; cursor: col-resize; touch-action: none;
+  position: relative; background: var(--border); border-radius: 3px; margin: 0 6px;
+}
+.history-splitter::after { content: ''; position: absolute; inset: 0 -4px; }
+.history-splitter:hover, .history-splitter.dragging, .history-splitter:focus-visible {
+  background: var(--accent); outline: none;
+}
+.history-splitter:focus-visible { box-shadow: 0 0 0 2px var(--accent-soft); }
+
 /* 令牌类型常驻提示：紧跟在访问令牌输入框下方 */
 .token-status {
   padding: 8px 11px; border-radius: var(--radius-sm);
@@ -204,22 +219,25 @@
 
 /* ---------- 文件树 ---------- */
 .tree { user-select: none; font-size: 13px; position: relative; }
+/* 层级缩进宽度：引导线间距与 JS 侧 paddingLeft 共用同一常量（--tree-indent） */
 .tree-item { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 7px; border-radius: var(--radius-sm); cursor: pointer; position: relative; }
-/* 层级指引线：每层一条竖线，位置对齐该层父级的箭头，用来表达文件夹归属 */
+/* 层级指引线：每级一条等宽 1px 竖线，位置对齐该级父文件夹的箭头中心。
+   --depth 由 JS 按层级写入；顶层（depth=0）不画线，线宽随层级线性增长。 */
 .tree-item::before {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
-  width: calc(var(--depth, 0) * 14px + 2px);
+  width: calc(var(--depth, 0) * var(--tree-indent));
   pointer-events: none;
-  background-image: repeating-linear-gradient(to right, var(--tree-guide) 0 1px, transparent 1px 14px);
-  background-position: 15px 0;
+  background-image: repeating-linear-gradient(to right, var(--tree-guide) 0 1px, transparent 1px var(--tree-indent));
+  background-position: calc(var(--tree-indent) - 1px) 0;
 }
 .tree-item[data-type="folder"] .tree-label { font-weight: 600; color: var(--text); }
 .tree-item:hover { background: var(--panel-2); }
-.tree-item.active { background: var(--accent-soft); color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+/* 选中态用 2px 左侧强调条，位置放在引导线区域之外，避免盖住某条竖线造成粗细不一 */
+.tree-item.active { background: var(--accent-soft); color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
 .tree-item.drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .tree-toggle { width: 16px; text-align: center; color: var(--muted); flex: none; font-size: 10px; }
 .tree-icon { width: 16px; text-align: center; flex: none; opacity: .8; }
@@ -249,7 +267,7 @@
   background: var(--panel-2); border: 1px solid var(--border); border-radius: var(--radius);
   font-family: var(--font-mono); font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
 }
-.tree-children { margin-left: 14px; border-left: 1px solid var(--border); padding-left: 5px; }
+/* 层级线统一由 .tree-item::before 绘制，旧的 .tree-children 边框已移除，避免双线叠加 */
 /* 操作按钮常驻占位，仅切换可见性：hover 不改变标签宽度与行高 */
 .tree-actions { display: flex; flex: none; gap: 2px; visibility: hidden; opacity: 0; transition: opacity .12s; }
 .tree-item:hover .tree-actions, .tree-item.active .tree-actions { visibility: visible; opacity: 1; }

@@ -917,6 +917,10 @@
         onChange: function (e) { ctx.setSetting('tabSize', Number(e.target.value)); }
       });
       tabSize.style.maxWidth = '80px';
+      var maxPinned = UI.input({ type: 'number', value: ctx.settings.maxPinnedTabs || 8, onChange: function (e) { ctx.setSetting('maxPinnedTabs', Math.max(0, Number(e.target.value) || 0)); } });
+      maxPinned.style.maxWidth = '80px';
+      var maxTabs = UI.input({ type: 'number', value: ctx.settings.maxTabs || 20, onChange: function (e) { ctx.setSetting('maxTabs', Math.max(0, Number(e.target.value) || 0)); } });
+      maxTabs.style.maxWidth = '80px';
       var fontFamily = UI.select({
         value: ctx.settings.fontFamily || 'mono',
         options: [
@@ -943,6 +947,8 @@
         section('settings.editor.section.behavior', [
           UI.field(t('settings.editor.defaultMode'), mode, 'settings.editor.defaultMode'),
           UI.field(t('settings.editor.tabSize'), tabSize, 'settings.editor.tabSize'),
+          UI.field(t('settings.editor.maxPinnedTabs'), maxPinned, 'settings.editor.maxPinnedTabs'),
+          UI.field(t('settings.editor.maxTabs'), maxTabs, 'settings.editor.maxTabs'),
           toggle('smartList', 'settings.editor.smartList', true),
           toggle('autoCloseBrackets', 'settings.editor.autoCloseBrackets', true),
           toggle('wordWrap', 'settings.editor.wordWrap', true)

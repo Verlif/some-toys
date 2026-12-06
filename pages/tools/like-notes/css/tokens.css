@@ -10,8 +10,10 @@
   --panel-3: #eef1f7;
   --border: #e4e8f0;
   --border-strong: #cfd6e4;
-  /* 目录树层级指引线：比边框更淡，避免压过内容 */
-  --tree-guide: #dfe5ef;
+  /* 目录树层级指引线：等宽 1px、比边框略淡，避免压过内容 */
+  --tree-guide: #d7dde8;
+  /* 目录树每级缩进与引导线间距（JS 侧 paddingLeft 同此常量） */
+  --tree-indent: 14px;
   --text: #1c2333;
   --text-2: #505a70;
   --muted: #8a94a8;
@@ -75,7 +77,8 @@
   --panel-3: #2d3342;
   --border: #333a4a;
   --border-strong: #465068;
-  --tree-guide: #313849;
+  --tree-guide: #2f3646;
+  --tree-indent: 14px;
   --text: #e8ebf5;
   --text-2: #b2bbcf;
   --muted: #8792a8;

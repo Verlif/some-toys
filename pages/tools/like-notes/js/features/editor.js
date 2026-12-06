@@ -147,6 +147,9 @@
     highlightLayer.setAttribute('aria-hidden', 'true');
     var textarea = el('textarea', {
       spellcheck: false, placeholder: ctx.t('editor.placeholder'),
+      onSelect: function () { if (ctx.onCursorChange) ctx.onCursorChange(); },
+      onKeyup: function () { if (ctx.onCursorChange) ctx.onCursorChange(); },
+      onClick: function () { if (ctx.onCursorChange) ctx.onCursorChange(); },
       onInput: function () {
         if (applyingEdit) return;
         // 用户手打：记录「改动前」的状态，连续输入会在快照栈里合并成一步
@@ -156,6 +159,7 @@
         }
         refreshUndoButtons();
         ctx.onEditorInput();
+        if (ctx.onCursorChange) ctx.onCursorChange();
         updateLineNumbers();
         renderPreviewSoon();
       },
@@ -797,7 +801,12 @@
       titleInput.value = doc.title || '';
       setTags(doc.tags || []);
       textarea.value = doc.body || '';
+      // 显式把光标放回开头：赋值 value 后浏览器可能恢复上次光标或停在末尾，
+      // 状态栏的行号应反映「刚打开文档在第 1 行」而不是残留位置。
+      textarea.setSelectionRange(0, 0);
+      textarea.scrollTop = 0;
       resetUndo();
+      if (ctx.onCursorChange) ctx.onCursorChange();
       updateLineNumbers();
       refreshHighlight();
       lineNumbers.scrollTop = 0;
@@ -827,6 +836,7 @@
       outlineList.innerHTML = '';
       outlineEmpty.hidden = false;
       lastState = null;
+      if (ctx.onCursorChange) ctx.onCursorChange();
       if (undoPlan) undoPlan.reset(null);
       refreshUndoButtons();
       if (!root.querySelector('.empty')) {
@@ -1007,6 +1017,8 @@
     // 双向同步：程序化设置 scrollTop 也会派发 scroll 事件。
     // 用「刚写进去的期望值」识别这种回声并忽略，比定时解锁更稳（不会来回弹）。
     var echoScroll = null;
+    // goto 跳转后的短暂锁定窗口：阻止预览区双向同步把 textarea 滚回去
+    var scrollLockUntil = 0;
     function scrollOtherTo(target, top) {
       target.scrollTop = Math.max(0, top);
       // 浏览器会按可滚动范围钳制，读回来才是真实落点
@@ -1027,6 +1039,7 @@
 
     function syncScroll() {
       if (mode !== 'split' || !isPreviewSyncOn()) return;
+      if (Date.now() < scrollLockUntil) return;
       if (isEchoScroll(textarea)) return;
       var max = textarea.scrollHeight - textarea.clientHeight;
       if (max <= 0) return;
@@ -1038,6 +1051,7 @@
     // 预览方向反过来带动源码（IDEA 式双向联动）
     function syncScrollFromPreview() {
       if (mode !== 'split' || !isPreviewSyncOn()) return;
+      if (Date.now() < scrollLockUntil) return;
       if (isEchoScroll(preview)) return;
       var max = preview.scrollHeight - preview.clientHeight;
       if (max <= 0) return;
@@ -1248,7 +1262,66 @@
 
     function clearAssetCache() { assetCache = {}; }
 
+    /** 当前光标位置：{line, col}，均从 1 开始 */
+    function getCursor() {
+      var value = textarea.value;
+      var pos = Math.min(textarea.selectionStart == null ? 0 : textarea.selectionStart, value.length);
+      var line = 1, lastBreak = -1;
+      for (var i = 0; i < pos; i++) {
+        if (value.charAt(i) === '\n') { line++; lastBreak = i; }
+      }
+      return { line: line, col: pos - lastBreak };
+    }
+
+    /** 跳到指定行/列（从 1 开始），列缺省为 1 */
+    function goto(line, col) {
+      var value = textarea.value;
+      var lines = value.split('\n');
+      var targetLine = Math.max(1, Math.min(lines.length, Math.floor(Number(line) || 1)));
+      var targetCol = Math.max(1, Math.min(lines[targetLine - 1].length + 1, Math.floor(Number(col) || 1)));
+      var offset = 0;
+      for (var i = 0; i < targetLine - 1; i++) offset += lines[i].length + 1;
+      offset += targetCol - 1;
+      textarea.focus();
+      textarea.setSelectionRange(offset, offset);
+      if (ctx.onCursorChange) ctx.onCursorChange();
+      // 目标行居中显示：按「视觉行」累计偏移，软换行时一个逻辑行可能占多行，
+      // 不能用 logicalLine * lineHeight 估算，否则跳到远处会越跳越偏。
+      var lineHeight = currentLineHeight();
+      var wrapOn = isWordWrapOn();
+      var rows = wrapOn ? measureRows(lines) : null;
+      var visualOffset = 0;
+      if (wrapOn) {
+        for (var r = 0; r < targetLine - 1 && r < rows.length; r++) visualOffset += rows[r] * lineHeight;
+      } else {
+        visualOffset = (targetLine - 1) * lineHeight;
+      }
+      var rowHeight = wrapOn ? ((rows[targetLine - 1] || 1) * lineHeight) : lineHeight;
+      var targetScroll = Math.max(0, visualOffset + rowHeight / 2 - textarea.clientHeight / 2);
+      // 浏览器会在 setSelectionRange 后异步把光标滚入视口，可能覆盖下面的定位；
+      // 用 rAF 延后一帧再居中，并在这段窗口内锁住预览区的反向滚动同步。
+      scrollLockUntil = Date.now() + 300;
+      function center() {
+        textarea.scrollTop = targetScroll;
+        lineNumbers.scrollTop = textarea.scrollTop;
+        syncHighlightScroll();
+      }
+      center();
+      if (window.requestAnimationFrame) window.requestAnimationFrame(center);
+    }
+
+    /** 当前正文统计：行数 / 字符数 / 字数 */
+    function getStats() {
+      var value = textarea.value || '';
+      var lines = value.split('\n').length;
+      var chars = value.length;
+      // 中文逐字算，英文按空白分词，数字串算一个词
+      var words = (value.match(/[\u4e00-\u9fa5]|[A-Za-z0-9_]+/g) || []).length;
+      return { lines: lines, chars: chars, words: words };
+    }
+
     return {
+      getCursor: getCursor, goto: goto, getStats: getStats,
       root: root,
       open: open,
       clear: clear,

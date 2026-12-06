@@ -63,23 +63,26 @@
     <div id="workspace" class="workspace">
       <nav id="activityBar" class="activity-bar" aria-label="activity"></nav>
       <aside id="sidebar" class="sidebar"></aside>
-      <div id="sidebarSplitter" class="splitter splitter-sidebar" aria-hidden="true"></div>
+      <div id="sidebarSplitter" class="splitter splitter-sidebar" role="separator" tabindex="0" aria-orientation="vertical" aria-label="侧栏宽度分隔条" data-i18n-aria-label="splitter.sidebar"></div>
       <main id="editorRegion" class="main"></main>
-      <div id="outlineSplitter" class="splitter splitter-outline" aria-hidden="true"></div>
+      <div id="outlineSplitter" class="splitter splitter-outline" role="separator" tabindex="0" aria-orientation="vertical" aria-label="大纲宽度分隔条" data-i18n-aria-label="splitter.outline"></div>
       <aside id="outlineRegion" class="outline"></aside>
     </div>
 
     <footer class="statusbar">
       <span id="statusDocs"></span>
-      <span id="statusPending"></span>
+      <span id="statusPending" class="status-pending" tabindex="0"></span>
       <span id="statusUpdated"></span>
+      <span id="statusDocStats"></span>
       <span class="spacer"></span>
+      <button id="statusCursor" type="button" class="status-cursor" title="跳转到行" data-i18n-title="status.gotoLine">行 1，列 1</button>
       <span id="rateStatus"></span>
       <button id="logToggle" type="button" class="log-toggle" data-i18n="status.log">日志</button>
     </footer>
   </div>
 
   <pre id="logPanel" class="log-panel" hidden></pre>
+  <div id="pendingPopover" class="pending-popover" hidden></div>
   <div class="toast-stack"></div>
 
   <noscript>本工具需要启用 JavaScript。</noscript>
@@ -92,6 +95,8 @@
   <script src="js/push-plan.js"></script>
   <script src="js/search-plan.js"></script>
   <script src="js/tree-plan.js"></script>
+  <script src="js/tab-plan.js"></script>
+  <script src="js/date-utils.js"></script>
   <script src="js/asset-refs.js"></script>
   <script src="js/syntax-plan.js"></script>
   <script src="js/undo-plan.js"></script>
