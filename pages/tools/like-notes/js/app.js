@@ -1366,22 +1366,30 @@
     });
   }
 
+  /** 文档被删除后：清掉本地标签 / 临时状态 / 活动标签（不负责 store.remove 与 UI 刷新） */
+  function forgetDocState(path) {
+    delete state.dirty[path];
+    state.tabs = state.tabs.filter(function (p) { return p !== path; });
+    state.tabOrder = App.TabPlan.remove(state.tabOrder, [path]);
+    delete state.tabMeta[path];
+    if (state.pinned.indexOf(path) >= 0) {
+      state.pinned = state.pinned.filter(function (p) { return p !== path; });
+      writeJSON(KEY_PINNED, state.pinned);
+    }
+    if (state.activePath === path) {
+      state.activePath = state.tabs[state.tabs.length - 1] || null;
+      if (state.activePath) openDoc(state.activePath); else editor.clear();
+    }
+  }
+
   function deleteDoc(path) {
     UI.confirm(t('explorer.confirmDeleteDoc', { name: path.split('/').pop() }), { danger: true }).then(function (yes) {
       if (!yes) return;
       store.remove(path);
       scheduleAutoSync();
-      delete state.dirty[path];
-      state.tabs = state.tabs.filter(function (p) { return p !== path; });
-      state.tabOrder = App.TabPlan.remove(state.tabOrder, [path]);
+      forgetDocState(path);
       writeTabOrder();
-      delete state.tabMeta[path];
       writeJSON(KEY_TAB_META, state.tabMeta);
-      if (state.pinned.indexOf(path) >= 0) writePinned(state.pinned.filter(function (p) { return p !== path; }));
-      if (state.activePath === path) {
-        state.activePath = state.tabs[state.tabs.length - 1] || null;
-        if (state.activePath) openDoc(state.activePath); else editor.clear();
-      }
       refreshExplorer();
       renderTabs();
       toast(t('toast.deleted', { name: path }), 'ok');
@@ -1436,17 +1444,76 @@
     });
   }
 
+  /** 删除文件夹：非空时提供「级联删除」与「仅释放文件夹（文档移到上级）」两种确认 */
   function deleteFolder(path) {
-    UI.confirm(t('explorer.confirmDeleteFolder', { name: path }), { danger: true }).then(function (yes) {
-      if (!yes) return;
-      var parent = dirname(path);
-      store.list().filter(function (doc) { return doc.path.indexOf(path + '/') === 0; })
-        .forEach(function (doc) { moveDoc(doc.path, (parent ? parent + '/' : '') + doc.path.split('/').pop()); });
-      state.folders = state.folders.filter(function (f) { return f !== path && f.indexOf(path + '/') !== 0; });
+    var docPaths = store.list().filter(function (doc) { return doc.path.indexOf(path + '/') === 0; })
+      .map(function (doc) { return doc.path; });
+    var childFolders = state.folders.filter(function (f) { return f.indexOf(path + '/') === 0; });
+    var prefix = path + '/';
+
+    function removeFolderShell() {
+      state.folders = state.folders.filter(function (f) { return f !== path && f.indexOf(prefix) !== 0; });
       writeJSON(KEY_FOLDERS, state.folders);
       if (client && !state.offline) client.deleteFile(path + '/.gitkeep', 'docs: remove folder ' + path).catch(function () {});
+    }
+    function finish(message) {
       refreshExplorer();
+      renderTabs();
+      if (message) toast(message, 'ok');
+    }
+
+    // 空文件夹：沿用简单确认
+    if (!docPaths.length && !childFolders.length) {
+      UI.confirm(t('explorer.confirmDeleteFolder', { name: path }), { danger: true }).then(function (yes) {
+        if (!yes) return;
+        removeFolderShell();
+        finish(t('toast.deleted', { name: path }));
+      });
+      return;
+    }
+
+    // 非空：三按钮对话框，文案里写明规模
+    var body = el('div', { class: 'modal-note' }, [
+      el('div', { text: t('explorer.folderNotEmpty', { name: path }) }),
+      el('div', { class: 'muted', text: t('explorer.folderContents', {
+        docs: docPaths.length, folders: childFolders.length
+      }) })
+    ]);
+    var dialog = UI.modal({
+      title: t('explorer.deleteFolder'), small: true, class: 'modal-folder-delete',
+      content: [body], actions: []
     });
+    var actions = [
+      UI.button({ label: t('common.cancel'), onClick: function () { dialog.close(); } }),
+      UI.button({
+        label: t('explorer.deleteFolderKeepDocs'), variant: 'primary',
+        onClick: function () {
+          dialog.close();
+          var parent = dirname(path);
+          docPaths.forEach(function (docPath) {
+            moveDoc(docPath, (parent ? parent + '/' : '') + docPath.split('/').pop());
+          });
+          removeFolderShell();
+          finish(t('toast.folderReleased', { name: path }));
+        }
+      }),
+      UI.button({
+        label: t('explorer.deleteFolderCascade'), variant: 'danger',
+        onClick: function () {
+          dialog.close();
+          docPaths.forEach(function (docPath) {
+            store.remove(docPath);
+            forgetDocState(docPath);
+          });
+          removeFolderShell();
+          scheduleAutoSync();
+          writeTabOrder();
+          writeJSON(KEY_TAB_META, state.tabMeta);
+          finish(t('toast.folderCascadeDeleted', { name: path, docs: docPaths.length }));
+        }
+      })
+    ];
+    actions.forEach(function (b) { dialog.footer.appendChild(b); });
   }
 
   function resolveConflict(choice) {

@@ -90,6 +90,12 @@
 .modal-footer { display: flex; flex: none; justify-content: flex-end; align-items: center; gap: 8px; padding: 13px 20px; border-top: 1px solid var(--border); background: var(--panel-2); }
 .modal-note { font-size: 12px; color: var(--text-2); white-space: pre-line; background: var(--panel-2); padding: 11px 13px; border-radius: var(--radius-sm); border: 1px solid var(--border); line-height: 1.65; }
 .modal-help { width: min(720px, 100%); }
+/* 删除文件夹的三选一弹窗：按钮纵向堆叠、占满宽度，长文本可换行 */
+.modal-folder-delete .modal-footer { flex-direction: column; align-items: stretch; gap: 8px; }
+.modal-folder-delete .modal-footer .btn {
+  width: 100%; white-space: normal; text-align: left; justify-content: flex-start;
+  line-height: 1.5; padding: 9px 12px;
+}
 
 /* ---------- 历史版本弹窗 ---------- */
 .history-body { display: flex; gap: 0; min-height: 360px; height: min(560px, calc(100vh - 180px)); }
