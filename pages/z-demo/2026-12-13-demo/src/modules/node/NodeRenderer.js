@@ -23,6 +23,7 @@ export class NodeRenderer {
       class: 'node' + (boss ? ' boss' : ''),
       transform: `translate(${node.x},${node.y})`,
       'data-id': node.id,
+      'data-layer': node.layer,
       style: `color:${def.color}`,
     });
     g.appendChild(svgEl('rect', { class: 'node-shadow', x: -S / 2 + 2, y: -S / 2 + 5, width: S, height: S, rx: 14 }));

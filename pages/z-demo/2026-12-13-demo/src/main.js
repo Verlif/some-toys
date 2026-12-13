@@ -51,6 +51,17 @@ new FloorSelector({
 
 new Legend(document.getElementById('legend')).render();
 
+// HUD：随推进状态更新进度显示
+const hudCurrent = document.getElementById('hud-current');
+const hudCount = document.getElementById('hud-count');
+store.subscribe((state) => {
+  const p = state.progress;
+  if (!p) return;
+  const total = state.model ? state.model.layerCount : 0;
+  hudCurrent.textContent = `第 ${p.currentLayer + 1} / ${total} 层`;
+  hudCount.textContent = `已通过 ${p.passedIds.length} 个节点`;
+});
+
 const home = new HomeView({
   mount: views.home,
   onNewGame: () => show('setup'),
