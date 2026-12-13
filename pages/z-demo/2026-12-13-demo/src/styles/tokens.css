@@ -1,0 +1,21 @@
+/* 设计令牌：主题配色与尺寸集中管理，未来换肤只改此文件 */
+:root {
+  --bg: #f4f6fb;
+  --card: #ffffff;
+  --ink: #1f2a44;
+  --muted: #8492ad;
+  --line: #dbe2f0;
+  --accent: #5b6ef5;
+  --accent-soft: #eef0ff;
+
+  --c-battle: #ef6b6b;
+  --c-elite: #a06bef;
+  --c-shop: #f2a93b;
+  --c-rest: #3fb98c;
+  --c-treasure: #f0bf3b;
+  --c-event: #4aa8e8;
+  --c-boss: #e04a5c;
+
+  --shadow: 0 10px 30px rgba(40, 55, 95, .10);
+  --radius: 16px;
+}

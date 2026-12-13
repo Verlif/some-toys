@@ -1,0 +1,54 @@
+.map-wrap {
+  width: 100%;
+  max-width: 1280px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 10px 8px;
+  box-shadow: var(--shadow);
+  position: relative;
+  overflow: hidden;
+}
+.map-wrap::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 22px 22px; opacity: .5;
+}
+/* 横向滚动容器：层数越多 SVG 越宽，此处产生滚动；层号画在 SVG 内随之一同滚动 */
+.map-viewport {
+  position: relative;
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+}
+.map-viewport::-webkit-scrollbar { height: 9px; }
+.map-viewport::-webkit-scrollbar-thumb { background: var(--line); border-radius: 6px; }
+.map-viewport::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+#map { display: block; }
+
+.scroll-hint {
+  text-align: center; font-size: 11px; color: var(--muted);
+  letter-spacing: .06em; padding: 6px 0 2px;
+}
+
+/* 层带与层号（位于 SVG 内，随地图横向滚动） */
+.col-band { fill: #fafbff; opacity: .7; }
+.col-tag { font-size: 10px; fill: var(--muted); text-anchor: middle; font-weight: 650; letter-spacing: .06em; }
+
+/* 连线 */
+.edge { fill: none; stroke: #cfd8ea; stroke-width: 2.5; stroke-linecap: round; transition: .25s; }
+.edge.walked { stroke: var(--accent); stroke-width: 3.5; }
+.edge.reach { stroke: var(--accent); stroke-dasharray: 6 6; opacity: .7; animation: edge-dash 1s linear infinite; }
+@keyframes edge-dash { to { stroke-dashoffset: -24; } }
+
+/* 节点 */
+.node { cursor: pointer; }
+.node-shadow { fill: #000; opacity: .06; transition: .2s; }
+.node-card { fill: #fff; stroke: var(--line); stroke-width: 2; transition: .2s; }
+.node:hover .node-shadow, .node.hover .node-shadow { opacity: .13; }
+.node:hover .node-card, .node.hover .node-card, .node.sel .node-card { stroke: currentColor; stroke-width: 3; }
+.node.sel .node-card { filter: drop-shadow(0 4px 8px rgba(91, 110, 245, .35)); }
+.glyph { font-size: 22px; text-anchor: middle; dominant-baseline: central; pointer-events: none; user-select: none; }
+.lbl { font-size: 10.5px; fill: var(--muted); font-weight: 600; text-anchor: middle; pointer-events: none; }

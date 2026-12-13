@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>高塔之路 · 路线爬塔</title>
+<link rel="stylesheet" href="./src/styles/tokens.css">
+<link rel="stylesheet" href="./src/styles/base.css">
+<link rel="stylesheet" href="./src/styles/modules/toolbar.css">
+<link rel="stylesheet" href="./src/styles/modules/map.css">
+<link rel="stylesheet" href="./src/styles/modules/legend.css">
+<link rel="stylesheet" href="./src/styles/modules/home.css">
+<link rel="stylesheet" href="./src/styles/modules/setup.css">
+</head>
+<body>
+  <!-- 视图一：主页 -->
+  <main id="view-home" class="view"></main>
+
+  <!-- 视图二：新建游戏配置 -->
+  <main id="view-setup" class="view" hidden></main>
+
+  <!-- 视图三：游戏地图 -->
+  <main id="view-game" class="view" hidden>
+    <button class="back-home" id="btn-game-home">← 返回主页</button>
+    <div class="head">
+      <h1>高塔之路 <span>·</span> 路线爬塔</h1>
+      <p>选择层数，生成你的登塔路线</p>
+    </div>
+
+    <div class="toolbar" id="toolbar"></div>
+
+    <div class="map-wrap">
+      <div class="map-viewport" id="map-viewport"></div>
+      <div class="scroll-hint">← 左右拖动查看完整路线 →</div>
+    </div>
+
+    <div class="legend" id="legend"></div>
+    <div class="foot">提示：拖动层数或点击预设重新生成 · 点击节点标记当前位置</div>
+  </main>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+.toolbar {
+  display: flex; align-items: center; gap: 22px; flex-wrap: wrap; justify-content: center;
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 14px 22px; margin-bottom: 18px; box-shadow: var(--shadow);
+}
+.group { display: flex; align-items: center; gap: 12px; }
+.toolbar label { font-size: 13px; color: var(--muted); font-weight: 600; }
+.toolbar input[type=range] { width: 180px; accent-color: var(--accent); cursor: pointer; }
+.val { min-width: 40px; text-align: center; font-weight: 750; font-size: 17px; color: var(--accent); }
+.presets { display: flex; gap: 8px; }
+.toolbar button {
+  cursor: pointer; font-family: inherit; font-size: 12px; font-weight: 650; color: var(--muted);
+  background: #f7f8fc; border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; transition: .18s;
+}
+.toolbar button:hover { color: var(--accent); border-color: var(--accent); }
+.toolbar button.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+.toolbar button.regen { color: var(--accent); background: var(--accent-soft); border-color: transparent; padding: 8px 18px; }
+.toolbar button.regen:hover { background: #e3e7ff; }

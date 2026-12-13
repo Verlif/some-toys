@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>高塔之路 · 暗黑哥特</title>
+<style>
+  :root{
+    --bg0:#0e0c0b; --bg1:#1a1411; --panel:rgba(28,22,19,.92);
+    --line:#4a3730; --line-hi:#7a5a44;
+    --gold:#c8a45c; --gold-dim:#8a7346;
+    --text:#e8dcc8; --text-dim:#9c8874;
+    --c-battle:#b5483a; --c-elite:#9a4bb0; --c-shop:#d9a441;
+    --c-rest:#5aa06f; --c-treasure:#cf8f3c; --c-event:#4f93bd; --c-boss:#8e2422;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    font-family:"Segoe UI","Microsoft YaHei",sans-serif;color:var(--text);
+    background:
+      radial-gradient(ellipsis at 50% -10%,rgba(200,164,92,.08),transparent 60%),
+      repeating-linear-gradient(45deg,rgba(255,255,255,.012) 0 2px,transparent 2px 8px),
+      linear-gradient(160deg,var(--bg1),var(--bg0));
+    min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:22px 18px 34px;
+  }
+  .head{text-align:center;margin-bottom:16px}
+  .head h1{
+    margin:0;font-size:26px;letter-spacing:.32em;font-weight:600;color:var(--gold);
+    text-shadow:0 2px 12px rgba(200,164,92,.25);font-family:Georgia,"Microsoft YaHei",serif;
+  }
+  .head p{margin:6px 0 0;font-size:11px;letter-spacing:.42em;color:var(--text-dim);text-transform:uppercase}
+  .toolbar{
+    display:flex;align-items:center;gap:18px;flex-wrap:wrap;justify-content:center;
+    background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    padding:12px 20px;margin-bottom:16px;box-shadow:0 10px 30px rgba(0,0,0,.45),inset 0 1px rgba(255,255,255,.04);
+  }
+  .toolbar .group{display:flex;align-items:center;gap:10px}
+  .toolbar label{font-size:13px;color:var(--text-dim);letter-spacing:.05em}
+  input[type=range]{width:170px;accent-color:var(--gold);cursor:pointer}
+  .val{
+    min-width:44px;text-align:center;font:600 18px Georgia,serif;color:var(--gold);
+    border:1px solid var(--line);border-radius:6px;padding:2px 6px;background:rgba(0,0,0,.25);
+  }
+  .presets{display:flex;gap:6px}
+  .presets button,.regen{
+    cursor:pointer;font-size:12px;color:var(--text-dim);background:transparent;
+    border:1px solid var(--line);border-radius:6px;padding:6px 11px;transition:.18s;
+  }
+  .presets button:hover,.presets button.on{color:var(--gold);border-color:var(--gold-dim);background:rgba(200,164,92,.08)}
+  .regen{color:var(--gold);border-color:var(--gold-dim);padding:7px 16px;letter-spacing:.08em}
+  .regen:hover{background:rgba(200,164,92,.12);box-shadow:0 0 14px rgba(200,164,92,.15)}
+  .map-wrap{
+    width:100%;max-width:1220px;background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:10px 8px 6px;box-shadow:0 18px 50px rgba(0,0,0,.5),inset 0 1px rgba(255,255,255,.04);
+    position:relative;overflow:hidden;
+  }
+  .map-wrap::before{
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(ellipse at 50% 120%,rgba(142,36,34,.14),transparent 55%);
+  }
+  svg{display:block;width:100%;height:auto;position:relative}
+  .edge{fill:none;stroke:var(--line);stroke-width:2;opacity:.62;transition:.25s}
+  .edge.walked{stroke:var(--gold);opacity:.9;stroke-width:2.6;filter:drop-shadow(0 0 5px rgba(200,164,92,.5))}
+  .edge.reach{stroke:var(--line-hi);opacity:.95;stroke-dasharray:5 5;animation:dash 1.2s linear infinite}
+  @keyframes dash{to{stroke-dashoffset:-20}}
+  .node{cursor:pointer}
+  .node .halo{opacity:0;transition:.25s}
+  .node:hover .halo,.node.sel .halo{opacity:.5}
+  .node .ring{stroke-width:3;transition:.25s}
+  .node:hover .ring{stroke-width:5}
+  .node.sel .ring{filter:drop-shadow(0 0 9px currentColor)}
+  .node .glyph{font-size:19px;text-anchor:middle;dominant-baseline:central;pointer-events:none;user-select:none}
+  .node .lbl{font-size:10px;fill:var(--text-dim);text-anchor:middle;pointer-events:none}
+  .node.boss .glyph{font-size:26px}
+  .col-tag{font-size:10px;fill:var(--text-dim);text-anchor:middle;letter-spacing:.1em}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;margin-top:14px;font-size:12px;color:var(--text-dim)}
+  .legend i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px;vertical-align:-1px}
+  .tip{
+    position:fixed;pointer-events:none;opacity:0;transition:opacity .14s;z-index:20;
+    background:rgba(20,15,12,.96);border:1px solid var(--gold-dim);border-radius:7px;
+    padding:7px 11px;font-size:12px;color:var(--text);box-shadow:0 8px 22px rgba(0,0,0,.6);white-space:nowrap;
+  }
+  .tip b{color:var(--gold)}
+  .foot{margin-top:12px;font-size:11px;color:var(--text-dim);letter-spacing:.05em;opacity:.75}
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>高 塔 之 路</h1>
+    <p>The Ascent · 路线爬塔</p>
+  </div>
+
+  <div class="toolbar">
+    <div class="group">
+      <label>层数</label>
+      <input type="range" id="layers" min="5" max="20" value="10">
+      <span class="val" id="val">10</span>
+    </div>
+    <div class="presets" id="presets">
+      <button data-n="8">8 层</button>
+      <button data-n="12" class="on">12 层</button>
+      <button data-n="16">16 层</button>
+    </div>
+    <button class="regen" id="regen">↻ 重新生成</button>
+  </div>
+
+  <div class="map-wrap">
+    <svg id="map" viewBox="0 0 1200 600" preserveAspectRatio="xMidYMid meet"></svg>
+  </div>
+
+  <div class="legend" id="legend"></div>
+  <div class="foot">提示：拖动层数或点击预设重新生成 · 点击节点标记当前位置 · 悬停查看详情</div>
+  <div class="tip" id="tip"></div>
+
+<script>
+/* ---------- 数据定义（后续可抽为 data/nodeTypes.js） ---------- */
+const TYPES = {
+  battle:   {name:'普通战斗', glyph:'⚔', color:'var(--c-battle)'},
+  elite:    {name:'精英战斗', glyph:'☠', color:'var(--c-elite)'},
+  shop:     {name:'商店',     glyph:'⌂', color:'var(--c-shop)'},
+  rest:     {name:'休息营火', glyph:'♨', color:'var(--c-rest)'},
+  treasure: {name:'宝箱',     glyph:'◆', color:'var(--c-treasure)'},
+  event:    {name:'未知事件', glyph:'?', color:'var(--c-event)'},
+  boss:     {name:'层主 · 首领', glyph:'♛', color:'var(--c-boss)'},
+};
+const WEIGHTS = [
+  ['battle',42],['elite',12],['shop',9],['rest',12],['treasure',10],['event',15]
+];
+
+/* ---------- 地图生成算法（后续可抽为 modules/map/MapGenerator.js） ---------- */
+function genMap(layerCount){
+  const W=1200,H=600,PADX=64,TOP=86,BOT=520;
+  const dx=(W-PADX*2)/(layerCount-1);
+  const layers=[];
+  for(let i=0;i<layerCount;i++){
+    let count;
+    if(i===0||i===layerCount-1) count=1;
+    else count=2+Math.floor(Math.random()*3); // 2~4
+    const arr=[];
+    for(let j=0;j<count;j++){
+      const base=count===1?H/2:TOP+(BOT-TOP)*(j/(count-1));
+      const y=count===1?base:base+(Math.random()*26-13);
+      arr.push({
+        id:`${i}-${j}`, layer:i, row:j,
+        x:PADX+i*dx, y,
+        type: i===0?'battle' : i===layerCount-1?'boss' : pickType()
+      });
+    }
+    layers.push(arr);
+  }
+  // 连边：每个节点连到下一层最近的 1~2 个，并保证下层每个节点有入边
+  const edges=[];
+  const link=(a,b)=>{ if(!edges.some(e=>e.a===a.id&&e.b===b.id)) edges.push({a:a.id,b:b.id}); };
+  for(let i=0;i<layerCount-1;i++){
+    const cur=layers[i],nxt=layers[i+1];
+    cur.forEach(a=>{
+      const sorted=[...nxt].sort((p,q)=>Math.abs(p.y-a.y)-Math.abs(q.y-a.y));
+      link(a,sorted[0]);
+      if(sorted[1] && Math.random()<0.55) link(a,sorted[1]);
+    });
+    nxt.forEach(b=>{
+      if(!edges.some(e=>e.b===b.id)){
+        const near=[...cur].sort((p,q)=>Math.abs(p.y-b.y)-Math.abs(q.y-b.y))[0];
+        link(near,b);
+      }
+    });
+  }
+  return {layers,edges,dx,view:{W,H}};
+}
+function pickType(){
+  const total=WEIGHTS.reduce((s,w)=>s+w[1],0);
+  let r=Math.random()*total;
+  for(const [t,w] of WEIGHTS){ r-=w; if(r<=0) return t; }
+  return 'battle';
+}
+
+/* ---------- 渲染（后续可抽为 modules/map/MapView.js） ---------- */
+const SVGNS='http://www.w3.org/2000/svg';
+const svg=document.getElementById('map');
+let model, selectedId=null;
+
+function mk(tag,attrs={},text){
+  const e=document.createElementNS(SVGNS,tag);
+  for(const k in attrs) e.setAttribute(k,attrs[k]);
+  if(text!=null) e.textContent=text;
+  return e;
+}
+function curve(a,b){
+  const mx=(a.x+b.x)/2;
+  return `M ${a.x+21} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x-21} ${b.y}`;
+}
+function render(){
+  model=genMap(+document.getElementById('layers').value);
+  const {layers,edges}=model;
+  svg.innerHTML='';
+
+  // 层号
+  layers.forEach((col,i)=>{
+    svg.appendChild(mk('text',{x:col[0].x,y:38,class:'col-tag'},
+      i===0?'起点':i===layers.length-1?'终点':'第 '+(i+1)+' 层'));
+  });
+
+  // 边
+  const byId={};
+  layers.flat().forEach(n=>byId[n.id]=n);
+  edges.forEach(e=>{
+    svg.appendChild(mk('path',{d:curve(byId[e.a],byId[e.b]),class:'edge','data-a':e.a,'data-b':e.b}));
+  });
+
+  // 节点
+  layers.flat().forEach(n=>{
+    const t=TYPES[n.type];
+    const g=mk('g',{class:'node'+(n.type==='boss'?' boss':''),transform:`translate(${n.x},${n.y})`,
+      'data-id':n.id, style:`color:${t.color}`});
+    const R=n.type==='boss'?25:20;
+    g.appendChild(mk('circle',{class:'halo',r:R+9,fill:t.color,opacity:0}));
+    g.appendChild(mk('circle',{class:'ring',r:R,fill:'rgba(14,11,10,.96)',stroke:t.color}));
+    g.appendChild(mk('text',{class:'glyph'},t.glyph));
+    g.appendChild(mk('text',{class:'lbl',y:R+15},t.name));
+    g.addEventListener('mouseenter',ev=>showTip(ev,n,t));
+    g.addEventListener('mousemove',moveTip);
+    g.addEventListener('mouseleave',()=>tip.style.opacity=0);
+    g.addEventListener('click',()=>select(n.id));
+    svg.appendChild(g);
+  });
+  selectedId=null;
+  updateHighlight();
+}
+function select(id){
+  selectedId=id;
+  updateHighlight();
+}
+function updateHighlight(){
+  svg.querySelectorAll('.node').forEach(g=>g.classList.toggle('sel',g.dataset.id===selectedId));
+  svg.querySelectorAll('.edge').forEach(p=>{
+    p.classList.remove('walked','reach');
+    if(!selectedId) return;
+    if(p.dataset.a===selectedId) p.classList.add('walked');
+    if(p.dataset.b===selectedId) p.classList.add('reach');
+  });
+}
+const tip=document.getElementById('tip');
+function showTip(ev,n,t){
+  tip.innerHTML=`<b>${t.name}</b> &nbsp;·&nbsp; 第 ${n.layer+1} 层`;
+  tip.style.opacity=1; moveTip(ev);
+}
+function moveTip(ev){ tip.style.left=(ev.clientX+14)+'px'; tip.style.top=(ev.clientY+14)+'px'; }
+
+/* ---------- 控件 ---------- */
+const range=document.getElementById('layers');
+const val=document.getElementById('val');
+const presets=document.getElementById('presets');
+function sync(n){
+  range.value=n; val.textContent=n;
+  presets.querySelectorAll('button').forEach(b=>b.classList.toggle('on',+b.dataset.n===n));
+  render();
+}
+range.addEventListener('input',()=>{ val.textContent=range.value;
+  presets.querySelectorAll('button').forEach(b=>b.classList.remove('on')); render(); });
+presets.addEventListener('click',e=>{ if(e.target.dataset.n) sync(+e.target.dataset.n); });
+document.getElementById('regen').addEventListener('click',render);
+
+// 图例
+document.getElementById('legend').innerHTML=Object.values(TYPES)
+  .map(t=>`<span><i style="background:${t.color}"></i>${t.name}</span>`).join('');
+
+sync(12);
+</script>
+</body>
+</html>

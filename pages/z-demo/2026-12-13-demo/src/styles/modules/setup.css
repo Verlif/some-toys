@@ -1,0 +1,82 @@
+/* 新建游戏配置页 */
+#view-setup {
+  width: 100%;
+  max-width: 780px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+.setup-top { text-align: center; margin-bottom: 18px; position: relative; }
+.setup-back {
+  position: absolute; left: 0; top: 4px; cursor: pointer; font-family: inherit;
+  font-size: 12px; font-weight: 650; color: var(--muted); background: transparent;
+  border: 0; padding: 6px 8px; border-radius: 8px;
+}
+.setup-back:hover { color: var(--accent); background: var(--accent-soft); }
+.setup-title { margin: 0; font-size: 27px; font-weight: 800; }
+.setup-sub { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+
+.setup-body { display: flex; flex-direction: column; gap: 16px; }
+.setup-section {
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+  padding: 20px 24px; box-shadow: var(--shadow);
+}
+.setup-section h2 { margin: 0 0 16px; font-size: 15px; font-weight: 750; display: flex; align-items: center; gap: 10px; }
+.step-no {
+  font-size: 11px; color: var(--accent); background: var(--accent-soft);
+  border-radius: 7px; padding: 3px 8px; font-weight: 800;
+}
+
+/* 层数 */
+.setup-layer-row { display: flex; align-items: center; gap: 14px; }
+.setup-layer-row label { font-size: 13px; color: var(--muted); font-weight: 600; min-width: 64px; }
+.setup-layer-row input[type=range] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+.setup-layer-val { min-width: 44px; text-align: center; font-weight: 800; font-size: 18px; color: var(--accent); }
+.setup-presets { display: flex; gap: 8px; margin-top: 12px; }
+.setup-presets button {
+  cursor: pointer; font-family: inherit; font-size: 11px; font-weight: 650; color: var(--muted);
+  background: #f7f8fc; border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; transition: .18s;
+}
+.setup-presets button:hover { color: var(--accent); border-color: var(--accent); }
+.setup-presets button.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+
+/* 模块列表 */
+.module-head, .module-row {
+  display: grid;
+  grid-template-columns: 150px 30px 1fr 74px 96px;
+  align-items: center;
+  gap: 12px;
+}
+.module-head { padding: 0 0 8px; border-bottom: 1px solid var(--line); }
+.module-head span { font-size: 11px; color: var(--muted); font-weight: 650; }
+.module-head span:nth-child(4) { text-align: center; }
+.module-head span:nth-child(5) { text-align: right; }
+.module-row { padding: 10px 0; transition: opacity .18s; }
+.module-row.off { opacity: .42; }
+.module-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; }
+.module-toggle input { accent-color: var(--accent); cursor: pointer; }
+.module-swatch { width: 12px; height: 12px; border-radius: 4px; flex: none; }
+.module-name { font-weight: 650; }
+.module-glyph { text-align: center; font-size: 17px; color: var(--muted); }
+.module-slider input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+.module-weight-val { min-width: 32px; text-align: right; font-weight: 750; font-size: 13px; color: var(--accent); }
+.module-share { display: flex; align-items: center; gap: 8px; }
+.module-bar { flex: 1; height: 7px; background: var(--accent-soft); border-radius: 99px; overflow: hidden; }
+.module-bar-fill { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width .2s; }
+.module-pct { min-width: 34px; text-align: right; font-size: 11px; font-weight: 700; color: var(--muted); }
+.setup-tip { margin: 14px 0 0; font-size: 11px; color: var(--muted); line-height: 1.7; }
+
+.setup-actions { display: flex; justify-content: center; margin-top: 18px; }
+.setup-btn {
+  cursor: pointer; font-family: inherit; font-size: 14px; font-weight: 750;
+  border-radius: 12px; padding: 14px 34px; border: 1px solid transparent; transition: .18s;
+}
+.setup-btn.primary { color: #fff; background: var(--accent); box-shadow: 0 8px 20px rgba(91,110,245,.28); }
+.setup-btn.primary:hover { background: #4b5de0; transform: translateY(-2px); }
+
+@media (max-width: 640px) {
+  .module-head { display: none; }
+  .module-row { grid-template-columns: 1fr auto; grid-auto-flow: row; gap: 6px 10px; border-bottom: 1px solid var(--line); }
+  .module-slider { grid-column: 1 / -1; }
+  .module-share { grid-column: 1 / -1; }
+}
